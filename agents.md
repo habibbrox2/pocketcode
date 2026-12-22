@@ -1,0 +1,156 @@
+# 📋 PocketCode GitHub Actions Workflow Flow
+
+## 🌿 Branch Strategy
+
+| Branch | Purpose | Workflow Triggers |
+|---|---|---|
+| `main` | **Default branch** - Production-ready code | Protected; merges via PR only |
+| `feature/*` | **Feature branches** - New features and workflows | `cl-test` workflow runs automatically on push |
+| `enhance/*` | **Enhancement branches** - Improvements and updates | `cl-test` workflow runs automatically on push |
+| `fix/*` | **Bug fix branches** - Bug fixes and patches | `cl-test` workflow runs automatically on push |
+
+## 🧪 Workflow 1: cl-test
+
+**Purpose**: Run TypeScript type check, ESLint lint, and test suite on feature branches and pull requests.
+
+**Triggers**:
+- Push to `enhance/*`, `fix/*`, `feature/*` branches
+- Pull requests targeting `master`
+
+**Jobs**:
+- `typecheck` - `npm run typecheck`
+- `lint` - `npm run lint`
+- `test` - `npm test`
+- Upload test artifacts
+- Comment PR status
+
+**Usage**: Push to any feature branch, and the workflow will run automatically. Review the results in the Actions tab.
+
+## 📱 Workflow 2: build-apk
+
+**Purpose**: Build Android debug APK manually.
+
+**Triggers**: Manual (`workflow_dispatch`)
+
+**Inputs**:
+- `tag_name` (optional, default: `v1.0.0`)
+- `release_title` (optional)
+
+**Jobs**:
+- Checkout and setup Node.js
+- Install dependencies (`npm ci`)
+- Type check and lint
+- Sync Capacitor Android
+- Build Android Debug APK (`assembleDebug`)
+- Upload APK artifact
+
+**Usage**: Go to GitHub Actions → "Build Debug APK (Manual)" → Click "Run workflow" → Enter tag name → Trigger build
+
+## 🚀 Workflow 3: release-prod
+
+**Purpose**: Production release with auto-tagging and auto-published Android APK.
+
+**Triggers**:
+- Push to `v*` tags (e.g., `v1.0.0`, `v1.1.0`)
+- Manual (`workflow_dispatch`) for custom releases
+
+**Jobs**:
+- `quality-gates` - TypeScript, Lint, Tests
+- Generate release tag/title/notes
+- Create GitHub Release
+- Upload APK as release asset
+- Auto-publish status summary
+
+**Usage**: 
+- **Automated**: Push a tag `v1.1.0` → workflow runs automatically
+- **Manual**: Go to GitHub Actions → "Production Release with Auto-Tag" → "Run workflow" → Enter tag/title/notes
+
+## 🔄 Complete Flow: Feature → Main
+
+```mermaid
+flowchart TD
+    A[Push to feature/* branch] --> B{cl-test workflow runs}
+    B -->|✅ Pass| C[Create PR to master]
+    B -->|❌ Fail| D[Fix issues, push new commits]
+    C -->|PR approved| E[Merge to master]
+    E --> F{release-prod workflow}
+    F -->|Manual trigger| G[Production release created]
+    F -->|Auto-trigger (v* tag)| G[Production release created]
+    G --> H[APK uploaded to release]
+    H --> I[Download and test]
+```
+
+## 🛡️ Main Branch Rules
+
+| Rule | Setting |
+|---|---|
+| **Default branch** | `master` |
+| **Required status checks** | `type-check`, `lint`, `test` |
+| **Required pull request reviews** | 1 approver |
+| **Dismiss stale reviews** | ✅ Enabled |
+| **Allow force pushes** | ❌ Disabled |
+| **Allow branch deletions** | ❌ Disabled |
+| **Block creations** | ❌ Disabled |
+| **Require linear history** | ❌ Disabled |
+
+## 📥 How to Use the Workflows
+
+### 1. Start a New Feature
+```bash
+git checkout -b feature/amazing-feature master
+# Make your changes
+git commit -m "feat: add amazing feature"
+git push -u origin feature/amazing-feature
+```
+
+### 2. Watch cl-test Run Automatically
+- Go to GitHub Actions → "Run Tests (cl-test)"
+- View the workflow progress
+- Fix any failing checks
+
+### 3. Create Pull Request
+```bash
+gh pr create --title "feat: amazing feature" --body "Description of changes" --base master --head feature/amazing-feature
+```
+
+### 4. Merge to Master
+- PR reviewer approves the PR
+- Merge the PR (1 approver required)
+- cl-test and other checks must pass
+
+### 5. Run Production Release (Manual)
+```bash
+# Go to GitHub Actions → "Production Release with Auto-Tag"
+# Click "Run workflow"
+# Enter: tag_name=v1.1.0, release_title="PocketCode v1.1.0", release_notes="Your notes"
+# Click "Run workflow"
+# Watch the pipeline create the release and upload the APK
+```
+
+### 5. Tag-Based Auto-Release
+```bash
+git tag v1.1.0
+git push origin v1.1.0
+# → GitHub Actions auto-runs quality-gates + creates release + uploads APK
+```
+
+---
+
+## 📁 Workflow Files Created
+
+| File | Purpose |
+|---|---|
+| `.github/workflows/cl-test.yml` | Test suite on feature branches & PRs |
+| `.github/workflows/build-apk.yml` | Manual Android debug APK build |
+| `.github/workflows/release-prod.yml` | Production release with auto-tagging |
+
+---
+
+## ⚠️ Branch Protection Notes
+
+The `master` branch has protection rules requiring:
+- 3 passing status checks (type-check, lint, test)
+- 1 approving review for PR merges
+- Disabled force pushes and branch deletions
+
+To merge PRs quickly during development, you can temporarily adjust rules via GitHub Settings → Branches, or use the `--admin` flag with `gh pr merge` (requires admin privileges).
