@@ -127,7 +127,27 @@ jobs:
           cd android
           gradle assembleRelease --no-daemon
 
-      - name: 📦 Prepare release assets (FOSS APK + Android APK + PWA bundle)
+      - name: 🌐 Build PWA APK (distinct package + Pocket Code PWA name)
+        shell: bash
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          APP_ID_OVERRIDE: app.pocketharness.pwa
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          export RELEASE_STORE_FILE="$RUNNER_TEMP/release.keystore"
+          sed -i 's/>Pocket Code</>Pocket Code PWA</g' android/app/src/main/res/values/strings.xml
+          grep -n "Pocket Code PWA" android/app/src/main/res/values/strings.xml
+          cd android
+          gradle assembleRelease --no-daemon
+          cd ..
+          cp android/app/build/outputs/apk/release/app-release.apk "pocketcode-pwa-${TAG}.apk"
+          sha256sum "pocketcode-pwa-${TAG}.apk" > "pocketcode-pwa-${TAG}.apk.sha256"
+
+      - name: 📦 Prepare release assets (FOSS APK + Android APK + PWA bundle + PWA APK)
         id: assets
         shell: bash
         env:
@@ -169,6 +189,8 @@ jobs:
           echo "android_checksum=$ANDROID.sha256" >> "$GITHUB_OUTPUT"
           echo "pwa=$PWA" >> "$GITHUB_OUTPUT"
           echo "pwa_checksum=$PWA.sha256" >> "$GITHUB_OUTPUT"
+          echo "pwa_apk=pocketcode-pwa-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          echo "pwa_apk_checksum=pocketcode-pwa-${TAG}.apk.sha256" >> "$GITHUB_OUTPUT"
 
       - name: 🏷️ Create tag and publish GitHub Release
         shell: bash
@@ -183,6 +205,8 @@ jobs:
           A_ANDROID_SHA: ${{ steps.assets.outputs.android_checksum }}
           A_PWA: ${{ steps.assets.outputs.pwa }}
           A_PWA_SHA: ${{ steps.assets.outputs.pwa_checksum }}
+          A_PWA_APK: ${{ steps.assets.outputs.pwa_apk }}
+          A_PWA_APK_SHA: ${{ steps.assets.outputs.pwa_apk_checksum }}
         run: |
           if [ -z "$TITLE" ]; then TITLE="PocketCode $TAG (FOSS)"; fi
           if [ -z "$NOTES" ]; then NOTES="Automated signed FOSS release for $TAG."; fi
@@ -198,10 +222,10 @@ jobs:
           git push origin "refs/tags/$TAG" || echo "Tag may already exist on remote."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$A_FOSS" "$A_FOSS_SHA" "$A_ANDROID" "$A_ANDROID_SHA" "$A_PWA" "$A_PWA_SHA" --clobber
+            gh release upload "$TAG" "$A_FOSS" "$A_FOSS_SHA" "$A_ANDROID" "$A_ANDROID_SHA" "$A_PWA" "$A_PWA_SHA" "$A_PWA_APK" "$A_PWA_APK_SHA" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" "$A_FOSS" "$A_FOSS_SHA" "$A_ANDROID" "$A_ANDROID_SHA" "$A_PWA" "$A_PWA_SHA" --title "$TITLE" --notes "$NOTES" --latest
+            gh release create "$TAG" "$A_FOSS" "$A_FOSS_SHA" "$A_ANDROID" "$A_ANDROID_SHA" "$A_PWA" "$A_PWA_SHA" "$A_PWA_APK" "$A_PWA_APK_SHA" --title "$TITLE" --notes "$NOTES" --latest
           fi
 
       - name: ✅ Release summary
@@ -211,3 +235,4 @@ jobs:
           echo "FOSS APK:    ${{ steps.assets.outputs.apk }}"
           echo "Android APK: ${{ steps.assets.outputs.android_apk }}"
           echo "PWA bundle:  ${{ steps.assets.outputs.pwa }}"
+          echo "PWA APK:     ${{ steps.assets.outputs.pwa_apk }}"
