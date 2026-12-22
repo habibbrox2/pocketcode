@@ -1,6 +1,8 @@
 # PocketCode
 
-A Capacitor Android app with Next.js 16, Drizzle ORM, and full native Android target.
+![Pocket Code banner](public/banners/og-1200x630.png)
+
+**Your provider. In your pocket.** — a real bundled Android app (Capacitor + Next.js 16) with native target, PWA, and FOSS signed releases.
 
 ## 📱 Overview
 
