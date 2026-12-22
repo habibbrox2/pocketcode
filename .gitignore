@@ -37,8 +37,7 @@ drizzle/
 .idea/
 *.iws
 *.iml
-gradle/
-gradle-wrapper/
+.gradle/
 
 # VS Code
 .vscode/
