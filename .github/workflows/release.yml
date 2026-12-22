@@ -59,6 +59,29 @@ jobs:
       - name: 📱 Sync Capacitor Android
         run: npx cap sync android
 
+      - name: 🛠️ Set up Java and Android SDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: 🛠️ Accept Android Licenses
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses
+
+      - name: 🛠️ Build Android Debug APK
+        run: |
+          chmod +x android/gradlew
+          ./android/gradlew assembleDebug --no-daemon --refresh-dependencies
+
+      - name: 📦 Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketcode-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 1
+
       - name: 📦 Generate Release Tag
         id: generate
         run: |
@@ -78,10 +101,19 @@ jobs:
           draft: false
           prerelease: false
 
+      - name: 📤 Upload APK to Release
+        if: success()
+        uses: actions/upload-release-asset@v1
+        with:
+          upload_url: ${{ steps.generate.outputs.upload_url || github.event.release.upload_url }}
+          asset_path: android/app/build/outputs/apk/debug/app-debug.apk
+          asset_name: pocketcode-debug-apk-${{ steps.generate.outputs.tag_tag || github.event.inputs.tag_name || 'v1.0.0' }.apk
+          asset_content_type: application/vnd.android.package-archive
+
       - name: 📤 Auto-Publish Android App
         if: success()
         run: |
           echo "🌟 Release ${{ steps.generate.outputs.tag_tag || github.event.inputs.tag_name || 'v1.0.0' }} published successfully!"
           echo "✅ Quality gates passed: TypeScript, Lint, Tests"
-          echo "📱 Capacitor Android synced"
-          echo "🚀 Ready for store deployment"
+          echo "📱 Debug APK built and uploaded to release"
+          echo "🚀 Ready for store deployment or testing"
