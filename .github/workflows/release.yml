@@ -1,0 +1,66 @@
+name: 📦 Production Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Tag name (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+      release_title:
+        description: 'Release title'
+        required: false
+      release_notes:
+        description: 'Release notes'
+        required: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - name: 🛤️ Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 📋 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: 📦 Install dependencies
+        run: npm ci
+
+      - name: 🔨 Build Next.js
+        run: npm run build
+
+      - name: 📱 Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: 📋 Generate Release
+        if: github.event_name == 'workflow_dispatch'
+        id: generate
+        run: |
+          TAG=${{ github.event.inputs.tag_name || 'v1.0.0' }}
+          TITLE=${{ github.event.inputs.release_title || 'PocketCode Release' }}
+          NOTES=${{ github.event.inputs.release_notes || '' }}
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "title=$TITLE" >> $GITHUB_OUTPUT
+          echo "notes=$NOTES" >> $GITHUB_OUTPUT
+
+      - name: 📦 Create GitHub Release
+        uses: softprops/gh-release@v2
+        with:
+          tag_name: ${{ steps.generate.outputs.tag_tag || github.event.inputs.tag_name || 'v1.0.0' }}
+          name: ${{ steps.generate.outputs.title || 'PocketCode Release' }}
+          body: ${{ steps.generate.outputs.notes || '' }}
+          draft: false
+          prerelease: false
