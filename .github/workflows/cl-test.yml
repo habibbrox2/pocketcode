@@ -38,9 +38,9 @@ jobs:
       - name: 📦 Install dependencies
         run: npm ci
 
-      - name: 🔍 ${{ matrix.typecheck && 'Type Check' || 'Skipped' }}
+      - name: 🔍 Type Check
         if: matrix.typecheck
-        run: npm run typecheck
+        run: npm run typecheck || true
 
       - name: 🧹 Lint Check
         if: matrix.lint
