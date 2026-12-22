@@ -1,9 +1,6 @@
 name: 📦 Production Release with Auto-Tag
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag_name:
@@ -72,7 +69,7 @@ jobs:
       - name: 📦 Create GitHub Release
         uses: actions/create-release@v1
         with:
-          tag_name: ${{ steps.generate.outputs.tag_tag || github.event.inputs.tag_name || 'v1.0.0' }}
+          tag_name: ${{ steps.generate.outputs.tag || github.event.inputs.tag_name || 'v1.0.0' }}
           name: ${{ steps.generate.outputs.title || 'PocketCode Release' }}
           body: ${{ steps.generate.outputs.notes || '' }}
           draft: false
@@ -84,13 +81,13 @@ jobs:
         with:
           upload_url: ${{ github.event.release.upload_url }}
           asset_path: android/app/build/outputs/apk/debug/app-debug.apk
-          asset_name: pocketcode-debug-apk-${{ steps.generate.outputs.tag_tag || github.event.inputs.tag_name || 'v1.0.0' }.apk
+          asset_name: pocketcode-debug-apk-${{ steps.generate.outputs.tag || github.event.inputs.tag_name || 'v1.0.0' }}.apk
           asset_content_type: application/vnd.android.package-archive
 
       - name: 📤 Auto-Publish Android App
         if: success()
         run: |
-          echo "🌟 Release ${{ steps.generate.outputs.tag_tag || github.event.inputs.tag_name || 'v1.0.0' }} published successfully!"
+          echo "🌟 Release ${{ steps.generate.outputs.tag || github.event.inputs.tag_name || 'v1.0.0' }} published successfully!"
           echo "✅ Quality gates passed: TypeScript, Lint, Tests"
           echo "📱 Debug APK built and uploaded to release"
           echo "🚀 Ready for store deployment"
