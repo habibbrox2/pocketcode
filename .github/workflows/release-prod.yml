@@ -82,7 +82,11 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-          cache: gradle
+
+      - name: 🐘 Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
 
       - name: 🔐 Prepare signing keystore
         shell: bash
@@ -106,13 +110,7 @@ jobs:
         run: |
           export RELEASE_STORE_FILE="$RUNNER_TEMP/release.keystore"
           cd android
-          if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleRelease --no-daemon
-          else
-            echo "::warning::gradle-wrapper.jar missing; falling back to system gradle"
-            gradle assembleRelease --no-daemon
-          fi
+          gradle assembleRelease --no-daemon
 
       - name: 📦 Prepare release assets
         id: assets
