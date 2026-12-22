@@ -7,7 +7,6 @@ out/
 *.local
 
 # npm
-package-lock.json
 npm-debug.log*
 
 # Next.js build outputs
@@ -54,6 +53,13 @@ gradle-wrapper/
 # Android studio specific
 *.apk
 *.aab
+
+# Signing (never commit)
+*.jks
+*.keystore
+*.pem
+*.p12
+*.b64
 
 # Health check
 .hc

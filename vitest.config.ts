@@ -1,11 +1,16 @@
-import { defineConfig } from 'vitest/config'
+import { defineConfig } from "vitest/config";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
-  test: {
-    dir: ['__tests__'],
-    coverage: {
-      dir: 'coverage',
-      reporter: ['text', 'json', 'html'],
+  resolve: {
+    alias: {
+      "@": path.resolve(__dirname, "src"),
     },
   },
-})
+  test: {
+    dir: ["__tests__"],
+  },
+});

@@ -22,12 +22,14 @@ type RecognitionConstructor = new () => Recognition;
 
 export function useSpeechRecognition() {
   const [listening, setListening] = useState(false);
-  const [supported, setSupported] = useState(false);
+  const [supported] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const scope = window as unknown as { SpeechRecognition?: RecognitionConstructor; webkitSpeechRecognition?: RecognitionConstructor };
+    return Boolean(scope.SpeechRecognition || scope.webkitSpeechRecognition);
+  });
   const recognition = useRef<Recognition | null>(null);
 
   useEffect(() => {
-    const scope = window as unknown as { SpeechRecognition?: RecognitionConstructor; webkitSpeechRecognition?: RecognitionConstructor };
-    setSupported(Boolean(scope.SpeechRecognition || scope.webkitSpeechRecognition));
     return () => recognition.current?.abort();
   }, []);
 
