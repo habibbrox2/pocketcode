@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
 
     steps:
       - name: 🛤️ Checkout repository
@@ -83,9 +83,6 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
           cache: gradle
-
-      - name: 🤖 Setup Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: 🔐 Prepare signing keystore
         shell: bash
