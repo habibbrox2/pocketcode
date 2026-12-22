@@ -5,9 +5,9 @@
 | Branch | Purpose | Workflow Triggers |
 |---|---|---|
 | `main` | **Default branch** - Production-ready code | Protected; merges via PR only |
-| `feature/*` | **Feature branches** - New features and workflows | `cl-test` workflow runs automatically on push |
-| `enhance/*` | **Enhancement branches** - Improvements and updates | `cl-test` workflow runs automatically on push |
-| `fix/*` | **Bug fix branches** - Bug fixes and patches | `cl-test` workflow runs automatically on push |
+| `feature/*` | **Feature branches** - New features and workflows | `cl-test` workflow runs automatically on push; auto-delete on merge |
+| `enhance/*` | **Enhancement branches** - Improvements and updates | `cl-test` workflow runs automatically on push; auto-delete on merge |
+| `fix/*` | **Bug fix branches** - Bug fixes and patches | `cl-test` workflow runs automatically on push; auto-delete on merge |
 
 ## 🧪 Workflow 1: cl-test
 
@@ -135,6 +135,17 @@ git push origin v1.1.0
 
 ---
 
+## 👀 Live Monitoring
+
+**Important**: Feature branches are automatically deleted after merging to `main`. 
+Always watch the live merge status using subagents to verify successful merges and workflow execution.
+
+- Use `gh pr merge <number>` to merge PRs
+- Monitor Actions tab for workflow completion
+- Subagents can be used to check branch status and workflow runs in real-time
+
+---
+
 ## 📁 Workflow Files Created
 
 | File | Purpose |
@@ -171,7 +182,7 @@ git commit -m "feat: add amazing feature"
 git push -u origin feature/amazing-feature
 
 # 4. Create PR via GitHub Web or CLI
-gh pr create --title "feat: amazing feature" --base main --head feature/amazing-feature
+gh pr create --title "feat: amazing feature" --body "Description of changes" --base main --head feature/amazing-feature
 
 # 5. Merge PR after checks pass
 # 5. Trigger release: git tag v1.1.0 && git push origin v1.1.0
