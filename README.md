@@ -58,14 +58,60 @@ npx cap android
 3. Open `android/` in Android Studio, sync Gradle, then run on emulator/device
 4. For physical devices, set `CAPACITOR_SERVER_URL` to an HTTPS URL
 
-## 🏷️ Release Configuration
+## 🖥️ Runtime App Screens System
 
-```sh
-CAPACITOR_SERVER_URL=https://your-deployment.example/workspace npx cap sync android
-npx cap open android
+Pocket Harness includes a native-style screen navigation system with the following components:
+
+- **MobileScreen types**: More, Projects, Connectors, Capabilities, Voice, App, Personalize, Memory, Privacy, Sharing, Licenses, About
+- **ScreenHeader**: Consistent header with back button, title, and action buttons
+- **NativeCard/NativeRow**: Card-based layout for settings and options
+- **NativeSheet**: Modal sheets for forms and confirmations
+- **NativeEmpty**: State representations for empty states
+- **Screen navigation**: `onNavigate` function routes between screens using `MobileScreen` enum
+- **Preferences management**: `onPreference` handles saving user settings (haptics, app lock, web search, memory, etc.)
+- **Video recording**: Integrated via `VideoRecorder` component for dictation/voice features
+
+### Screen Navigation Flow
+
+```mermaid
+flowchart TD
+    A[App Screen] --> B[More Screen]
+    B --> C[Personalize Screen]
+    B --> D[Privacy Screen]
+    B --> E[Sharing Screen]
+    B --> F[About Screen]
+    B --> G[Capabilities Screen]
+    B --> H[Voice Screen]
+    B --> I[App Screen] --> I1[Startup Settings]
+    B --> I2[Security Settings]
+    B --> I3[Native Integration]
 ```
 
-Set a strong `PROVIDER_ENCRYPTION_KEY` in the backend environment, configure release signing in Android Studio, and build an app bundle or APK.
+### Available Screens
+
+| Screen | Purpose |
+|---|---|
+| `App` | Startup settings, haptics, full screen toggle, app lock |
+| `More` | Searchable list of all settings and information screens |
+| `Personalize` | Global instructions, memory management, conversation context |
+| `Capabilities` | Web tools, file editing, network egress, tool access |
+| `Voice` | Voice mode, dictation, language, approvals |
+| `Privacy` | Data privacy, region metadata, session management |
+| `Sharing` | Export/share session transcripts and JSON |
+| `About` | Version info, execution limitations, build instructions |
+| `Licenses` | Open-source software attributions |
+
+### Capacitor Integration
+
+The screen system is shared between the Web PWA and Android native shell:
+
+```sh
+# Sync web assets to Android
+npx cap sync android
+
+# The same provider connections, sessions, files, and settings
+# are used across both platforms
+```
 
 ## 🛡️ Security
 
