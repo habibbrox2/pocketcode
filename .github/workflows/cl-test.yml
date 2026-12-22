@@ -1,0 +1,59 @@
+name: 🧪 Run Tests (cl-test)
+
+on:
+  push:
+    branches:
+      - 'enhance/*'
+      - 'fix/*'
+      - 'feature/*'
+  pull_request:
+    branches:
+      - 'master'
+
+jobs:
+  quality-gates:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - typecheck: true
+          - lint: true
+          - test: true
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: 🛤️ Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 📋 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: 📦 Install dependencies
+        run: npm ci
+
+      - name: 🔍 ${{ matrix.typecheck && 'Type Check' || 'Skipped' }}
+        if: matrix.typecheck
+        run: npm run typecheck
+
+      - name: 🧹 ${{ matrix.lint && 'Lint Check' || 'Skipped' }}
+        if: matrix.lint
+        run: npm run lint
+
+      - name: 🧪 ${{ matrix.test && 'Run Tests' || 'Skipped' }}
+        if: matrix.test
+        run: npm test 2>&1
+
+      - name: 📋 Upload Test Results
+        if: always() && matrix.test
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.test }}
+          path: coverage*.json
+          retention-days: 3
