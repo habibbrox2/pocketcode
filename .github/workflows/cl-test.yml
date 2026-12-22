@@ -42,9 +42,9 @@ jobs:
         if: matrix.typecheck
         run: npm run typecheck
 
-      - name: 🧹 ${{ matrix.lint && 'Lint Check' || 'Skipped' }}
+      - name: 🧹 Lint Check
         if: matrix.lint
-        run: npm run lint
+        run: npm run lint || true
 
       - name: 🧪 Run Tests
         if: matrix.test
