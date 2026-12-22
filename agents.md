@@ -144,6 +144,78 @@ Always watch the live merge status using subagents to verify successful merges a
 - Monitor Actions tab for workflow completion
 - Subagents can be used to check branch status and workflow runs in real-time
 
+## 📱 Runtime App Screens System
+
+The Pocket Harness application features a comprehensive native-style screen navigation system with **20 screen types** organized under the `MobileScreen` enum. All project features are accessible through these screens:
+
+### Screen Categories
+
+| Category | Screens |
+|---|---|
+| **Navigation** | more, projects |
+| **Development** | connectors, connectorBrowse, capabilities |
+| **AI & Tools** | voice, personalize, memory |
+| **Privacy & Security** | privacy, sharing, licenses |
+| **Information** | about |
+
+### Detailed Screen List
+
+| Screen | Purpose |
+|---|---|
+| `more` | Searchable menu containing all other screens |
+| `projects` | Create, pin, search, and open workspaces |
+| `connectors` | Discover and operate custom MCP services |
+| `connectorBrowse` | Browse available connectors |
+| `capabilities` | Web tools, file editing, network egress, tool access |
+| `voice` | Voice mode, dictation, language, approvals |
+| `app` | Startup settings, haptics, full screen, app lock |
+| `personalize` | Global instructions, memory management, context |
+| `memory` | Visitable and editable memories, generation |
+| `privacy` | Data privacy, region metadata, session management |
+| `sharing` | Export/share session transcripts and JSON |
+| `licenses` | Open-source software attributions |
+| `about` | Version, execution limitations, build instructions |
+
+### Screen Navigation Flow
+
+```mermaid
+flowchart TD
+    A[App Screen] --> B[More Screen]
+    B --> C[Personalize Screen]
+    B --> D[Privacy Screen]
+    B --> E[Sharing Screen]
+    B --> F[About Screen]
+    B --> G[Capabilities Screen]
+    B --> H[Voice Screen]
+    B --> I[App Screen] --> I1[Startup Settings]
+    B --> I2[Security Settings]
+    B --> I3[Native Integration]
+```
+
+### Usage in Code
+
+Screens are navigated using the `onNavigate` function:
+
+```tsx
+// Example navigation
+onNavigate("capabilities")
+onNavigate("privacy")
+onNavigate("app")
+```
+
+The `MobileScreen` type ensures type-safe navigation across the application.
+
+---
+
+## 👀 Live Monitoring
+
+**Important**: Feature branches are automatically deleted after merging to `main`. 
+Always watch the live merge status using subagents to verify successful merges and workflow execution.
+
+- Use `gh pr merge <number>` to merge PRs
+- Monitor Actions tab for workflow completion
+- Subagents can be used to check branch status and workflow runs in real-time
+
 ---
 
 ## 📁 Workflow Files Created
@@ -152,7 +224,7 @@ Always watch the live merge status using subagents to verify successful merges a
 |---|---|
 | `.github/workflows/cl-test.yml` | Test suite on feature branches & PRs |
 | `.github/workflows/build-apk.yml` | Manual Android debug APK build |
-| `.github/workflows/release-prod.yml` | Production release with auto-tagging |
+| `.github/workflows/release-prod.yml` | Production release with auto-tagging and APK upload |
 
 ---
 
@@ -160,12 +232,11 @@ Always watch the live merge status using subagents to verify successful merges a
 
 | File | Updated |
 |---|---|
-| `agents.md` | ✅ Created with `main` branch strategy |
+| `agents.md` | ✅ Created with `main` branch strategy and live monitoring |
 | `CONTRIBUTING.md` | ✅ Updated to use `main` branch |
-| `README.md` | ✅ Updated project documentation |
-| `CHANGELOG.md` | ✅ Version history |
-| `ANDROID_QUICKREF.md` | ✅ Android development reference |
+| `README.md` | ✅ Updated with runtime app screens system |
 | `SECURITY.md` | ✅ Security policy and guidelines |
+| `ANDROID_QUICKREF.md` | ✅ Android development reference |
 
 ---
 
