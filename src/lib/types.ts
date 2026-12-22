@@ -1,0 +1,155 @@
+import type { AppPreferences } from "./app-preferences";
+
+export type ProviderProtocol = "anthropic" | "openai";
+
+export type AttachmentDTO = {
+  name: string;
+  mime: string;
+  data: string;
+  size: number;
+};
+
+export type MemoryDTO = {
+  id: string;
+  content: string;
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ConnectorToolDTO = {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  readOnly: boolean;
+};
+
+export type ConnectorDTO = {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+  category: string;
+  hasToken: boolean;
+  keyHint: string | null;
+  enabled: boolean;
+  status: string;
+  tools: ConnectorToolDTO[];
+  lastError: string | null;
+  lastTestedAt: string | null;
+};
+
+export type ProviderDTO = {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+  keyHint: string | null;
+  isActive: boolean;
+  maxTokens: number;
+  temperature: number;
+  lastTestStatus: string | null;
+  lastTestError: string | null;
+  lastTestedAt: string | null;
+};
+
+export type FileDTO = {
+  id: string;
+  projectId: string;
+  path: string;
+  content: string;
+  updatedAt: string;
+};
+
+export type ProjectDTO = {
+  id: string;
+  name: string;
+  slug: string;
+  rootPath: string;
+  description: string;
+  isPinned: boolean;
+  files: FileDTO[];
+};
+
+export type MessageDTO = {
+  id: string;
+  sessionId: string;
+  runId: string | null;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  toolName: string | null;
+  providerCallId: string | null;
+  toolInput: Record<string, unknown> | null;
+  toolOutput: string | null;
+  attachments?: AttachmentDTO[];
+  status: string;
+  sequence: number;
+  createdAt: string;
+};
+
+export type RunDTO = {
+  id: string;
+  sessionId: string;
+  status: string;
+  model: string;
+  steps: number;
+  inputTokens: number;
+  outputTokens: number;
+  durationMs: number;
+  error: string | null;
+  startedAt: string;
+  completedAt: string | null;
+};
+
+export type ToolActionDTO = {
+  id: string;
+  runId: string;
+  sessionId: string;
+  messageId: string | null;
+  providerCallId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+  path: string | null;
+  diff: string;
+  status: string;
+  result: string | null;
+  createdAt: string;
+};
+
+export type SessionDTO = {
+  id: string;
+  projectId: string;
+  providerId: string | null;
+  title: string;
+  model: string;
+  systemPrompt: string;
+  maxSteps: number;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  messages?: MessageDTO[];
+  runs?: RunDTO[];
+  pendingActions?: ToolActionDTO[];
+};
+
+export type BootstrapDTO = {
+  providers: ProviderDTO[];
+  projects: ProjectDTO[];
+  sessions: SessionDTO[];
+  activeSession: SessionDTO | null;
+  preferences: AppPreferences;
+  memories: MemoryDTO[];
+  connectors: ConnectorDTO[];
+};
+
+export type ProviderInput = {
+  name: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  maxTokens?: number;
+  temperature?: number;
+};

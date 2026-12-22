@@ -1,0 +1,93 @@
+import { and, asc, desc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { ensureSeed } from "@/db/seed";
+import {
+  connectors,
+  memories,
+  messages,
+  projectFiles,
+  projects,
+  providers,
+  runs,
+  sessions,
+  toolActions,
+} from "@/db/schema";
+import { createSession } from "./agent";
+import {
+  actionDTO,
+  fileDTO,
+  messageDTO,
+  projectDTO,
+  providerDTO,
+  runDTO,
+  sessionDTO,
+} from "./records";
+import type { BootstrapDTO } from "./types";
+import { getAppPreferences } from "./preferences-store";
+import { connectorDTO } from "./connectors";
+
+export async function getBootstrap(requestedSessionId?: string | null): Promise<BootstrapDTO> {
+  const seed = await ensureSeed();
+  const providerRows = await db.select().from(providers).orderBy(asc(providers.createdAt));
+  let sessionRows = await db.select().from(sessions).orderBy(desc(sessions.updatedAt)).limit(40);
+  if (!sessionRows.length) {
+    const activeProvider = providerRows.find((provider) => provider.isActive) ?? providerRows[0];
+    const created = await createSession(seed.id, activeProvider?.id);
+    sessionRows = [created];
+  }
+  const projectRows = await db.select().from(projects).orderBy(asc(projects.createdAt));
+  const fileRows = await db.select().from(projectFiles).orderBy(asc(projectFiles.path));
+  const [preferences, memoryRows, connectorRows] = await Promise.all([
+    getAppPreferences(),
+    db.select().from(memories).orderBy(asc(memories.createdAt)),
+    db.select().from(connectors).orderBy(asc(connectors.createdAt)),
+  ]);
+  const activeRow =
+    sessionRows.find((session) => session.id === requestedSessionId) ?? sessionRows[0] ?? null;
+
+  let activeSession = null;
+  if (activeRow) {
+    const [messageRows, runRows, pendingRows] = await Promise.all([
+      db
+        .select()
+        .from(messages)
+        .where(eq(messages.sessionId, activeRow.id))
+        .orderBy(asc(messages.sequence))
+        .limit(400),
+      db
+        .select()
+        .from(runs)
+        .where(eq(runs.sessionId, activeRow.id))
+        .orderBy(desc(runs.startedAt))
+        .limit(40),
+      db
+        .select()
+        .from(toolActions)
+        .where(and(eq(toolActions.sessionId, activeRow.id), eq(toolActions.status, "pending")))
+        .orderBy(asc(toolActions.createdAt)),
+    ]);
+    activeSession = sessionDTO(activeRow, {
+      messages: messageRows.map(messageDTO),
+      runs: runRows.map(runDTO),
+      pendingActions: pendingRows.map(actionDTO),
+    });
+  }
+
+  return {
+    providers: providerRows.map(providerDTO),
+    projects: projectRows.map((project) =>
+      projectDTO(project, fileRows.filter((file) => file.projectId === project.id)),
+    ),
+    sessions: sessionRows.map((session) => sessionDTO(session)),
+    activeSession,
+    preferences,
+    memories: memoryRows.map((memory) => ({
+      id: memory.id,
+      content: memory.content,
+      source: memory.source,
+      createdAt: memory.createdAt.toISOString(),
+      updatedAt: memory.updatedAt.toISOString(),
+    })),
+    connectors: connectorRows.map(connectorDTO),
+  };
+}

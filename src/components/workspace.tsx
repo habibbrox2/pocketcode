@@ -1,0 +1,342 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { App } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
+import {
+  Activity,
+  ArrowLeft,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  Files,
+  FolderGit2,
+  KeyRound,
+  LoaderCircle,
+  LockKeyhole,
+  Menu,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { AttachmentDTO, BootstrapDTO, FileDTO, MessageDTO, ProviderDTO } from "@/lib/types";
+import { readWorkspacePreferences, writeWorkspacePreferences } from "@/lib/client-preferences";
+import { ChatView } from "./chat-view";
+import { FilesView } from "./files-view";
+import { nativeImpact } from "./native-runtime";
+import { ProviderModal } from "./provider-modal";
+import { RunsView } from "./runs-view";
+import { SettingsPanel } from "./settings-panel";
+import { MobileScreenHost } from "./mobile-screen-host";
+import type { MobileScreen } from "./screen-ui";
+import type { AppPreferences } from "@/lib/app-preferences";
+import { NativeAppLock } from "@/lib/native-app-lock";
+
+type Tab = "chat" | "files" | "runs" | "settings";
+
+async function requestJSON(url: string, init?: RequestInit) {
+  const response = await fetch(url, init);
+  const data = await response.json() as { error?: string };
+  if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status})`);
+  return data;
+}
+
+export function Workspace() {
+  const [data, setData] = useState<BootstrapDTO | null>(null);
+  const [tab, setTab] = useState<Tab>("chat");
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [fatalError, setFatalError] = useState("");
+  const [providerOpen, setProviderOpen] = useState(false);
+  const [editingProvider, setEditingProvider] = useState<ProviderDTO | null>(null);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [screenStack, setScreenStack] = useState<MobileScreen[]>([]);
+  const [locked, setLocked] = useState(false);
+  const [lockBusy, setLockBusy] = useState(false);
+  const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasStoredTab = useRef(false);
+  const appliedDefaultTab = useRef(false);
+  const session = data?.activeSession ?? null;
+  const project = data?.projects.find((item) => item.id === session?.projectId) ?? data?.projects[0];
+  const provider = data?.providers.find((item) => item.id === session?.providerId);
+  const activeScreen = screenStack.at(-1) ?? null;
+  const openScreen = (screen: MobileScreen, replace = false) => {
+    setScreenStack((current) => replace ? [screen] : [...current, screen]);
+  };
+  const closeScreen = () => setScreenStack((current) => current.slice(0, -1));
+
+  const notify = (message: string, error = false) => {
+    setToast({ message, error });
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), error ? 7000 : 3500);
+  };
+
+  const applyWorkspace = (workspace: BootstrapDTO) => {
+    setData(workspace);
+    const activeProject = workspace.projects.find((item) => item.id === workspace.activeSession?.projectId) ?? workspace.projects[0];
+    setSelectedPath((current) => activeProject?.files.some((file) => file.path === current) ? current : activeProject?.files[0]?.path ?? null);
+  };
+
+  const load = async (sessionId?: string, quiet = false) => {
+    if (!quiet) setInitialLoading(true);
+    try {
+      const workspace = await requestJSON(`/api/bootstrap${sessionId ? `?sessionId=${sessionId}` : ""}`) as BootstrapDTO;
+      applyWorkspace(workspace);
+      setFatalError("");
+    } catch (error) {
+      if (!quiet) setFatalError(error instanceof Error ? error.message : "Could not load workspace");
+    } finally {
+      if (!quiet) setInitialLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    readWorkspacePreferences().then((preferences) => {
+      if (cancelled) return;
+      if (preferences.tab) { hasStoredTab.current = true; setTab(preferences.tab); }
+      if (preferences.selectedPath) setSelectedPath(preferences.selectedPath);
+      load(preferences.sessionId);
+    });
+    return () => { cancelled = true; };
+  }, []);
+  useEffect(() => {
+    if (!data || initialLoading || appliedDefaultTab.current) return;
+    appliedDefaultTab.current = true;
+    if (!hasStoredTab.current) {
+      if (data.preferences.defaultTab === "projects") openScreen("projects", true);
+      else if (data.preferences.defaultTab !== "chat") setTab(data.preferences.defaultTab);
+    }
+    if (Capacitor.isNativePlatform() && data.preferences.appLock) setLocked(true);
+  }, [data, initialLoading]);
+  useEffect(() => {
+    if (data && new URLSearchParams(window.location.search).get("setup") === "1") setProviderOpen(true);
+  }, [data?.providers.length]);
+  useEffect(() => {
+    if (!session?.id || initialLoading) return;
+    writeWorkspacePreferences({ sessionId: session.id, tab, selectedPath: selectedPath ?? undefined });
+  }, [session?.id, tab, selectedPath, initialLoading]);
+
+  useEffect(() => {
+    if ((!busy && session?.status !== "running") || !session?.id) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const workspace = await requestJSON(`/api/bootstrap?sessionId=${session.id}`) as BootstrapDTO;
+        applyWorkspace(workspace);
+      } catch {
+        // The primary request still reports persistent failures.
+      }
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [busy, session?.id, session?.status]);
+
+  const changeTab = (next: Tab) => { if (data?.preferences.haptics) nativeImpact(); setTab(next); };
+
+  const send = async (prompt: string, attachments: AttachmentDTO[]) => {
+    if (!session || !provider) { setProviderOpen(true); return; }
+    setBusy(true);
+    if (data?.preferences.haptics) nativeImpact("medium");
+    const optimistic: MessageDTO = {
+      id: `local-${Date.now()}`, sessionId: session.id, runId: null, role: "user", content: prompt,
+      toolName: null, providerCallId: null, toolInput: null, toolOutput: null, attachments, status: "sending", sequence: 999999, createdAt: new Date().toISOString(),
+    };
+    setData((current) => current?.activeSession ? { ...current, activeSession: { ...current.activeSession, status: "running", messages: [...(current.activeSession.messages ?? []), optimistic] } } : current);
+    try {
+      const result = await requestJSON("/api/agent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session.id, prompt, attachments }) }) as { workspace: BootstrapDTO };
+      applyWorkspace(result.workspace);
+      const latest = result.workspace.activeSession?.runs?.[0];
+      if (latest?.status === "failed") notify(latest.error ?? "The run failed", true);
+      else if (latest?.status === "awaiting_approval") notify("Review the proposed diff to continue");
+      else notify("Run completed");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "The run failed", true);
+      await load(session.id, true);
+    } finally { setBusy(false); }
+  };
+
+  const resolve = async (runId: string, decisions: Record<string, "approved" | "rejected">) => {
+    if (!session) return;
+    setBusy(true); if (data?.preferences.haptics) nativeImpact("medium");
+    try {
+      const result = await requestJSON("/api/agent/continue", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ runId, sessionId: session.id, decisions }) }) as { workspace: BootstrapDTO };
+      applyWorkspace(result.workspace);
+      const latest = result.workspace.activeSession?.runs?.[0];
+      if (latest?.status === "awaiting_approval") notify("Another mutation needs review");
+      else if (latest?.status === "failed") notify(latest.error ?? "The resumed run failed", true);
+      else notify("Decisions applied; run completed");
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not resume run", true); await load(session.id, true); }
+    finally { setBusy(false); }
+  };
+
+  const openAddProvider = () => { setEditingProvider(null); setProviderOpen(true); };
+  const openCurrentProvider = () => { setEditingProvider(provider ?? null); setProviderOpen(true); };
+  const closeProvider = () => {
+    setProviderOpen(false);
+    setEditingProvider(null);
+    if (session?.id) load(session.id, true);
+  };
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    let removeListener: (() => void) | undefined;
+    App.addListener("backButton", ({ canGoBack }) => {
+      if (locked) { App.exitApp(); return; }
+      if (providerOpen) closeProvider();
+      else if (sessionsOpen) setSessionsOpen(false);
+      else if (activeScreen) closeScreen();
+      else if (tab !== "chat") setTab("chat");
+      else if (canGoBack) window.history.back();
+      else App.exitApp();
+    }).then((handle) => {
+      if (disposed) void handle.remove();
+      else removeListener = () => { void handle.remove(); };
+    });
+    return () => { disposed = true; removeListener?.(); };
+  }, [providerOpen, sessionsOpen, tab, activeScreen, locked]);
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let remove = () => undefined;
+    App.addListener("appStateChange", ({ isActive }) => {
+      if (!isActive && data?.preferences.appLock) setLocked(true);
+    }).then((handle) => { remove = () => { void handle.remove(); }; });
+    return () => remove();
+  }, [data?.preferences.appLock]);
+
+  const unlock = async () => {
+    if (!Capacitor.isNativePlatform()) { setLocked(false); return true; }
+    setLockBusy(true);
+    try { await NativeAppLock.authenticate(); setLocked(false); return true; }
+    catch (error) { notify(error instanceof Error ? error.message : "Device unlock was not completed", true); return false; }
+    finally { setLockBusy(false); }
+  };
+
+  const updatePreferences = async (values: Partial<AppPreferences>) => {
+    if (!data) return false;
+    const previous = data.preferences;
+    if (values.appLock === true && !previous.appLock) {
+      if (!Capacitor.isNativePlatform()) { notify("App lock requires the native Android shell.", true); return false; }
+      try {
+        const capability = await NativeAppLock.canAuthenticate();
+        if (!capability.available) { notify("Set up a device screen lock or biometric before enabling App lock.", true); return false; }
+        if (!(await unlock())) return false;
+      } catch { notify("Android authentication is unavailable on this device.", true); return false; }
+    }
+    setData((current) => current ? { ...current, preferences: { ...current.preferences, ...values } } : current);
+    try {
+      const result = await requestJSON("/api/preferences", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(values) }) as { preferences: AppPreferences };
+      setData((current) => current ? { ...current, preferences: result.preferences } : current);
+      return true;
+    } catch (error) {
+      setData((current) => current ? { ...current, preferences: previous } : current);
+      notify(error instanceof Error ? error.message : "Could not save setting", true);
+      return false;
+    }
+  };
+
+  const selectProvider = async (id: string) => {
+    if (!session || session.providerId === id || session.status !== "idle") return;
+    setBusy(true);
+    try {
+      await requestJSON(`/api/sessions/${session.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: id }) });
+      await requestJSON(`/api/providers/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ isActive: true }) });
+      await load(session.id, true);
+      notify("Provider selected for this session");
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not select provider", true); }
+    finally { setBusy(false); }
+  };
+
+  const providerSaved = async (saved: ProviderDTO, workspace: BootstrapDTO) => {
+    applyWorkspace(workspace);
+    const current = workspace.activeSession;
+    if (current?.status === "idle" && current.providerId !== saved.id) {
+      const result = await requestJSON(`/api/sessions/${current.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: saved.id }) }) as { workspace: BootstrapDTO };
+      applyWorkspace(result.workspace);
+    }
+    setProviderOpen(false); setEditingProvider(null);
+    notify(`${saved.name} saved. Run a connection test if you have not yet.`);
+  };
+
+  const newSession = async () => {
+    if (!project) return;
+    setBusy(true);
+    try {
+      const result = await requestJSON("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, providerId: data?.providers.find((item) => item.isActive)?.id ?? provider?.id }) }) as { workspace: BootstrapDTO };
+      applyWorkspace(result.workspace); setSessionsOpen(false); setTab("chat"); notify("New session ready");
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not create session", true); }
+    finally { setBusy(false); }
+  };
+
+  const removeSession = async (id: string) => {
+    if (!window.confirm("Delete this session and its run history? Project files are not affected.")) return;
+    setBusy(true);
+    try {
+      const result = await requestJSON(`/api/sessions/${id}`, { method: "DELETE" }) as { workspace: BootstrapDTO };
+      applyWorkspace(result.workspace); setSessionsOpen(false); notify("Session deleted");
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not delete session", true); }
+    finally { setBusy(false); }
+  };
+
+  const updateSession = async (values: { maxSteps: number; systemPrompt: string }) => {
+    if (!session) return;
+    setBusy(true);
+    try {
+      const result = await requestJSON(`/api/sessions/${session.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(values) }) as { workspace: BootstrapDTO };
+      applyWorkspace(result.workspace); notify("Session controls saved");
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not save session controls", true); }
+    finally { setBusy(false); }
+  };
+
+  const fileSaved = (file: FileDTO) => {
+    setData((current) => current ? { ...current, projects: current.projects.map((item) => ({ ...item, files: item.files.map((candidate) => candidate.id === file.id ? file : candidate) })) } : current);
+  };
+
+  if (initialLoading && !data) return <div className="workspace-loading"><div className="loading-brand"><span className="brand-mark">P<span /></span><strong>POCKET HARNESS</strong></div><div className="loading-line"><span /></div><p>Opening persistent workspace…</p></div>;
+  if (fatalError && !data) return <div className="workspace-fatal"><CircleAlert size={30} /><h1>Workspace unavailable</h1><p>{fatalError}</p><button className="button button-primary" onClick={() => load()}><RefreshCw size={16} /> Retry connection</button><Link href="/">Return to overview</Link></div>;
+  if (!data || !session || !project) return null;
+
+  const sessionList = <div className="session-list">{data.sessions.map((item) => <div key={item.id} className={`session-item ${item.id === session.id ? "active" : ""}`}><button onClick={() => { load(item.id); setSessionsOpen(false); setTab("chat"); }}><span className="session-icon"><MessageSquare size={14} /></span><span><strong>{item.title}</strong><small>{item.model || "No provider"} · {new Date(item.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</small></span>{item.status !== "idle" ? <LoaderCircle className="spin" size={13} /> : item.id === session.id ? <ChevronRight size={14} /> : null}</button>{item.id === session.id && data.sessions.length > 1 && <button className="session-delete" onClick={() => removeSession(item.id)} aria-label="Delete session"><Trash2 size={12} /></button>}</div>)}</div>;
+
+  return (
+    <div className={`workspace-app ${data.preferences.fullScreen && (tab === "chat" || tab === "files") ? "workspace-fullscreen" : ""}`}>
+      <header className="app-header">
+        <div className="app-brand"><Link href="/" className="brand" aria-label="Back to overview"><span className="brand-mark">P<span /></span><span>POCKET<br />HARNESS</span></Link><span className="unofficial-badge">UNOFFICIAL</span></div>
+        <button className="mobile-session-button" onClick={() => setSessionsOpen(true)}><MessageSquare size={16} /><span>{session.title}</span><ChevronDown size={14} /></button>
+        <div className="app-breadcrumb"><FolderGit2 size={15} /><span>{project.slug}</span><ChevronRight size={13} /><strong>{session.title}</strong><span className={`session-status status-${session.status}`}><i />{session.status.replaceAll("_", " ")}</span></div>
+        <div className="app-header-actions"><button className="provider-pill" onClick={openCurrentProvider}>{provider ? <><span className="provider-mini-dot" /><span>{provider.name}</span><small>{provider.model}</small></> : <><KeyRound size={14} /><span>Connect provider</span></>}<ChevronDown size={13} /></button><button className="icon-button all-screens-trigger" onClick={() => openScreen("more", true)} aria-label="Open all app screens"><Menu size={17} /></button><Link href="/" className="icon-button desktop-only" aria-label="Overview"><ArrowLeft size={17} /></Link></div>
+      </header>
+      <div className="workspace-grid">
+        <aside className="workspace-left">
+          <section className="left-project"><div className="settings-title"><span>PROJECT</span><span className="sync-label">LIVE</span></div><div className="project-identity"><span><FolderGit2 size={19} /></span><div><strong>{project.name}</strong><small>{project.rootPath}</small></div></div><p>{project.description}</p></section>
+          <section className="left-sessions"><div className="settings-title"><span>SESSIONS · {data.sessions.length}</span><button className="icon-button small-icon" onClick={newSession} disabled={busy}><Plus size={16} /></button></div>{sessionList}<button className="new-session-button" onClick={newSession} disabled={busy}><Plus size={14} /> New session</button></section>
+          <section className="left-files"><div className="settings-title"><span>QUICK FILES</span><button className="text-button" onClick={() => changeTab("files")}>VIEW ALL</button></div>{project.files.slice(0, 6).map((file) => <button key={file.id} onClick={() => { setSelectedPath(file.path); changeTab("files"); }}><Files size={13} /><span>{file.path}</span></button>)}</section>
+          <div className="left-footer"><span className="status-dot" /><span>PostgreSQL workspace</span><small>SYNCED</small></div>
+        </aside>
+        <main className="workspace-main">
+          <nav className="workspace-tabs" aria-label="Workspace views">{(["chat", "files", "runs"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => changeTab(item)}>{item === "chat" ? <MessageSquare size={15} /> : item === "files" ? <Files size={15} /> : <Activity size={15} />}<span>{item === "runs" ? "Run history" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i>{session.pendingActions.length}</i> : item === "runs" && session.runs?.length ? <small>{session.runs.length}</small> : null}</button>)}<div className="tab-spacer" /><span className="context-note">{provider ? <><Bot size={13} /> {provider.protocol === "anthropic" ? "Messages API" : "Chat Completions"}</> : "No model connected"}</span></nav>
+          <div className="workspace-view">
+            {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onResolve={resolve} onOpenProvider={openAddProvider} />}
+            {tab === "files" && <FilesView project={project} selectedPath={selectedPath} onSelect={setSelectedPath} onFileSaved={fileSaved} onWorkspace={applyWorkspace} />}
+            {tab === "runs" && <RunsView session={session} />}
+            {tab === "settings" && <div className="mobile-settings-view"><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} /></div>}
+          </div>
+        </main>
+        <aside className="workspace-right"><button className="app-screens-link" onClick={() => openScreen("more", true)}><Menu size={14} /> All app screens <ChevronRight size={13} /></button><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} /></aside>
+      </div>
+      <nav className="mobile-bottom-nav">{(["chat", "projects", "files", "runs", "more"] as const).map((item) => <button key={item} className={(item === tab || (item === "projects" && activeScreen === "projects") || (item === "more" && activeScreen && activeScreen !== "projects")) ? "active" : ""} onClick={() => item === "projects" || item === "more" ? openScreen(item, true) : changeTab(item)}>{item === "chat" ? <MessageSquare size={19} /> : item === "projects" ? <FolderGit2 size={19} /> : item === "files" ? <Files size={19} /> : item === "runs" ? <Activity size={19} /> : <Menu size={19} />}<span>{item === "files" ? "Code" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i /> : null}</button>)}</nav>
+      <div className={`session-drawer-layer ${sessionsOpen ? "is-open" : ""}`} aria-hidden={!sessionsOpen}><button className="modal-scrim" onClick={() => setSessionsOpen(false)} /><aside className="session-drawer"><header><div><span className="eyebrow">{project.name}</span><h2>Your sessions</h2></div><button className="icon-button" onClick={() => setSessionsOpen(false)}><X size={18} /></button></header>{sessionList}<button className="button button-primary full-button" onClick={newSession}><Plus size={16} /> New session</button></aside></div>
+      {activeScreen && <MobileScreenHost screen={activeScreen} data={data} onBack={closeScreen} onNavigate={openScreen} onPreference={updatePreferences} onWorkspace={(workspace) => { applyWorkspace(workspace); if (activeScreen === "projects" && workspace.activeSession?.projectId !== session.projectId) { setScreenStack([]); setTab("chat"); } }} onOpenProvider={openAddProvider} notify={notify} />}
+      <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
+      {locked && <div className="native-lock-screen"><span className="brand-mark">P<span /></span><LockKeyhole size={32} /><h2>Workspace locked</h2><p>Authenticate with your Android biometric or device credential to continue.</p><button className="button button-primary" onClick={unlock} disabled={lockBusy}>{lockBusy ? <LoaderCircle className="spin" size={17} /> : <LockKeyhole size={17} />} Unlock Pocket Harness</button></div>}
+      <div className={`app-toast ${toast ? "show" : ""} ${toast?.error ? "error" : ""}`} role="status">{toast?.error ? <CircleAlert size={17} /> : <Check size={17} />}<span>{toast?.message}</span><button onClick={() => setToast(null)}><X size={14} /></button></div>
+    </div>
+  );
+}

@@ -1,0 +1,13 @@
+{
+  "name": "Pocket Harness — Claude Code on Android",
+  "short_name": "Harness",
+  "description": "Provider-agnostic mobile coding agent with human-approved tools.",
+  "start_url": "/workspace",
+  "display": "standalone",
+  "background_color": "#0b0c0e",
+  "theme_color": "#0b0c0e",
+  "orientation": "any",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
