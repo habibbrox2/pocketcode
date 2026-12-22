@@ -7,7 +7,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --dir __tests__"
+    "test": "vitest run --coverage --dir __tests__"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",
