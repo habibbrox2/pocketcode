@@ -152,7 +152,7 @@ Always watch the live merge status using subagents to verify successful merges a
 |---|---|
 | `.github/workflows/cl-test.yml` | Test suite on feature branches & PRs |
 | `.github/workflows/build-apk.yml` | Manual Android debug APK build |
-| `.github/workflows/release-prod.yml` | Production release with auto-tagging |
+| `.github/workflows/release-prod.yml` | Production release with auto-tagging and APK upload |
 
 ---
 
@@ -160,12 +160,11 @@ Always watch the live merge status using subagents to verify successful merges a
 
 | File | Updated |
 |---|---|
-| `agents.md` | ✅ Created with `main` branch strategy |
+| `agents.md` | ✅ Created with `main` branch strategy and live monitoring |
 | `CONTRIBUTING.md` | ✅ Updated to use `main` branch |
-| `README.md` | ✅ Updated project documentation |
-| `CHANGELOG.md` | ✅ Version history |
-| `ANDROID_QUICKREF.md` | ✅ Android development reference |
+| `README.md` | ✅ Updated with runtime app screens system |
 | `SECURITY.md` | ✅ Security policy and guidelines |
+| `ANDROID_QUICKREF.md` | ✅ Android development reference |
 
 ---
 
