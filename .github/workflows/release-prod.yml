@@ -31,7 +31,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          INPUT_TAG="${{ steps.version.outputs.tag }}"
+          INPUT_TAG="${{ github.event.inputs.tag_name }}"
           if [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           else
@@ -74,7 +74,17 @@ jobs:
         continue-on-error: true
         run: npm test
 
-      - name: 📱 Sync Capacitor Android
+      - name: 🌐 Build static web bundle (Android UI + PWA)
+        shell: bash
+        run: |
+          export NEXT_STATIC_EXPORT=1
+          if [ -d src/app/api ]; then mv src/app/api "$RUNNER_TEMP/api-backup"; fi
+          npm run build
+          if [ -d "$RUNNER_TEMP/api-backup" ]; then rm -rf src/app/api; mv "$RUNNER_TEMP/api-backup" src/app/api; fi
+          test -f out/index.html
+          test -f out/manifest.webmanifest
+
+      - name: 📱 Sync Capacitor Android (bundled web assets, no server URL)
         run: npx cap sync android
 
       - name: ☕ Set up Java
@@ -112,7 +122,7 @@ jobs:
           cd android
           gradle assembleRelease --no-daemon
 
-      - name: 📦 Prepare release assets
+      - name: 📦 Prepare release assets (FOSS APK + Android APK + PWA bundle)
         id: assets
         shell: bash
         run: |
@@ -123,11 +133,36 @@ jobs:
             ls -la android/app/build/outputs/apk/release || true
             exit 1
           fi
-          OUT="pocketcode-foss-${TAG}.apk"
-          cp "$APK_SRC" "$OUT"
-          sha256sum "$OUT" > "$OUT.sha256"
-          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
-          echo "checksum=$OUT.sha256" >> "$GITHUB_OUTPUT"
+
+          # 1) FOSS app (signed release APK)
+          FOSS="pocketcode-foss-${TAG}.apk"
+          cp "$APK_SRC" "$FOSS"
+          sha256sum "$FOSS" > "$FOSS.sha256"
+
+          # 2) Android general app (same signed build, general distribution name)
+          ANDROID="pocketcode-android-${TAG}.apk"
+          cp "$APK_SRC" "$ANDROID"
+          sha256sum "$ANDROID" > "$ANDROID.sha256"
+
+          # 3) Android PWA app bundle (installable static web/PWA site)
+          PWA="pocketcode-pwa-${TAG}.zip"
+          python3 - "$PWA" <<'PY'
+          import os, sys, zipfile
+          out_zip = sys.argv[1]
+          with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
+              for root, _, files in os.walk("out"):
+                  for f in files:
+                      path = os.path.join(root, f)
+                      z.write(path, os.path.relpath(path, "out"))
+          PY
+          sha256sum "$PWA" > "$PWA.sha256"
+
+          echo "apk=$FOSS" >> "$GITHUB_OUTPUT"
+          echo "checksum=$FOSS.sha256" >> "$GITHUB_OUTPUT"
+          echo "android_apk=$ANDROID" >> "$GITHUB_OUTPUT"
+          echo "android_checksum=$ANDROID.sha256" >> "$GITHUB_OUTPUT"
+          echo "pwa=$PWA" >> "$GITHUB_OUTPUT"
+          echo "pwa_checksum=$PWA.sha256" >> "$GITHUB_OUTPUT"
 
       - name: 🏷️ Create tag and publish GitHub Release
         shell: bash
@@ -150,15 +185,18 @@ jobs:
           fi
           git push origin "refs/tags/$TAG" || echo "Tag may already exist on remote."
 
+          ASSETS="${{ steps.assets.outputs.apk }} ${{ steps.assets.outputs.checksum }} ${{ steps.assets.outputs.android_apk }} ${{ steps.assets.outputs.android_checksum }} ${{ steps.assets.outputs.pwa }} ${{ steps.assets.outputs.pwa_checksum }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${{ steps.assets.outputs.apk }}" "${{ steps.assets.outputs.checksum }}" --clobber
+            gh release upload "$TAG" $ASSETS --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" "${{ steps.assets.outputs.apk }}" "${{ steps.assets.outputs.checksum }}" --title "$TITLE" --notes "$NOTES" --latest
+            gh release create "$TAG" $ASSETS --title "$TITLE" --notes "$NOTES" --latest
           fi
 
       - name: ✅ Release summary
         shell: bash
         run: |
-          echo "Published ${{ steps.version.outputs.tag }} with signed FOSS APK."
-          echo "Asset: ${{ steps.assets.outputs.apk }}"
+          echo "Published ${{ steps.version.outputs.tag }}."
+          echo "FOSS APK:    ${{ steps.assets.outputs.apk }}"
+          echo "Android APK: ${{ steps.assets.outputs.android_apk }}"
+          echo "PWA bundle:  ${{ steps.assets.outputs.pwa }}"

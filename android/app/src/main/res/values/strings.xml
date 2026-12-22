@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Pocket Harness</string>
-    <string name="title_activity_main">Pocket Harness</string>
+    <string name="app_name">Pocket Code</string>
+    <string name="title_activity_main">Pocket Code</string>
     <string name="package_name">app.pocketharness.claude</string>
     <string name="custom_url_scheme">app.pocketharness.claude</string>
 </resources>
