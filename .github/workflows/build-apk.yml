@@ -33,6 +33,15 @@ jobs:
       - name: 🧹 Lint
         run: npm run lint
 
+      - name: 🌐 Build static web bundle
+        shell: bash
+        run: |
+          export NEXT_STATIC_EXPORT=1
+          if [ -d src/app/api ]; then mv src/app/api "$RUNNER_TEMP/api-backup"; fi
+          npm run build
+          if [ -d "$RUNNER_TEMP/api-backup" ]; then rm -rf src/app/api; mv "$RUNNER_TEMP/api-backup" src/app/api; fi
+          test -f out/index.html
+
       - name: 📱 Sync Capacitor Android
         run: npx cap sync android
 
