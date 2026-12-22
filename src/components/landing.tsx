@@ -19,6 +19,7 @@ import {
   Smartphone,
   Sparkles,
 } from "lucide-react";
+import { AnimatedBurst } from "@/components/animated-burst";
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
@@ -123,6 +124,7 @@ export function Landing() {
             </div>
 
             <div className="device-perspective entrance-device">
+              <AnimatedBurst className="hero-burst" />
               <div className="hero-device">
                 <div className="device-highlight" />
                 <div className="phone">
@@ -148,6 +150,16 @@ export function Landing() {
           </div>
           <a className="scroll-cue" href="#system"><ArrowDown size={15} /> SCROLL TO OPEN THE BLACK BOX</a>
         </section>
+
+        <div className="marquee" aria-hidden="true">
+          <div className="marquee-track">
+            {[...Array(2)].map((_, dup) => (
+              <span key={dup} style={{ display: "contents" }}>
+                <span>REAL ANDROID APP</span><span>BUNDLED OFFLINE UI</span><span>SIGNED BUILDS</span><span>PWA READY</span><span>FOSS</span><span>HUMAN-APPROVED TOOLS</span><span>YOUR PROVIDER</span>
+              </span>
+            ))}
+          </div>
+        </div>
 
         <section id="system" className="system-scene">
           <div className="system-sticky">
@@ -198,6 +210,11 @@ export function Landing() {
             <Link href="/workspace" className="text-link">Enter the live workspace <ArrowUpRight size={17} /></Link>
           </div>
         </section>
+
+        <figure className="banner-figure reveal-section">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/banners/hero-banner-1600x900.png" alt="Pocket Code — real Android app with bundled offline-ready shell" loading="lazy" />
+        </figure>
 
         <section className="boundary-section reveal-section">
           <div><LockKeyhole size={28} /><span className="section-index">05 / HONEST BOUNDARIES</span></div>
