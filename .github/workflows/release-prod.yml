@@ -30,8 +30,9 @@ jobs:
       - name: 🏷️ Resolve version tag
         id: version
         shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
         run: |
-          INPUT_TAG="${{ github.event.inputs.tag_name }}"
           if [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           else
@@ -44,6 +45,10 @@ jobs:
               PATCH=$((PATCH + 1))
               TAG="v${MAJOR}.${MINOR}.${PATCH}"
             fi
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid tag '$TAG' (expected vX.Y.Z)"
+            exit 1
           fi
           VERSION_NAME="${TAG#v}"
           IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION_NAME"
@@ -125,8 +130,9 @@ jobs:
       - name: 📦 Prepare release assets (FOSS APK + Android APK + PWA bundle)
         id: assets
         shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          TAG="${{ steps.version.outputs.tag }}"
           APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SRC" ]; then
             echo "::error::Release APK not found at $APK_SRC"
@@ -168,10 +174,16 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TITLE: ${{ github.event.inputs.release_title }}
+          NOTES: ${{ github.event.inputs.release_notes }}
+          A_FOSS: ${{ steps.assets.outputs.apk }}
+          A_FOSS_SHA: ${{ steps.assets.outputs.checksum }}
+          A_ANDROID: ${{ steps.assets.outputs.android_apk }}
+          A_ANDROID_SHA: ${{ steps.assets.outputs.android_checksum }}
+          A_PWA: ${{ steps.assets.outputs.pwa }}
+          A_PWA_SHA: ${{ steps.assets.outputs.pwa_checksum }}
         run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          TITLE="${{ github.event.inputs.release_title }}"
-          NOTES="${{ github.event.inputs.release_notes }}"
           if [ -z "$TITLE" ]; then TITLE="PocketCode $TAG (FOSS)"; fi
           if [ -z "$NOTES" ]; then NOTES="Automated signed FOSS release for $TAG."; fi
 
@@ -185,12 +197,11 @@ jobs:
           fi
           git push origin "refs/tags/$TAG" || echo "Tag may already exist on remote."
 
-          ASSETS="${{ steps.assets.outputs.apk }} ${{ steps.assets.outputs.checksum }} ${{ steps.assets.outputs.android_apk }} ${{ steps.assets.outputs.android_checksum }} ${{ steps.assets.outputs.pwa }} ${{ steps.assets.outputs.pwa_checksum }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" $ASSETS --clobber
+            gh release upload "$TAG" "$A_FOSS" "$A_FOSS_SHA" "$A_ANDROID" "$A_ANDROID_SHA" "$A_PWA" "$A_PWA_SHA" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" $ASSETS --title "$TITLE" --notes "$NOTES" --latest
+            gh release create "$TAG" "$A_FOSS" "$A_FOSS_SHA" "$A_ANDROID" "$A_ANDROID_SHA" "$A_PWA" "$A_PWA_SHA" --title "$TITLE" --notes "$NOTES" --latest
           fi
 
       - name: ✅ Release summary

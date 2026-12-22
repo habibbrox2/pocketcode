@@ -1,5 +1,5 @@
 const CACHE = "pocket-harness-shell-v1";
-const SHELL = ["/", "/workspace", "/icon.svg", "/manifest.webmanifest"];
+const SHELL = ["/", "/workspace/", "/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).catch(() => undefined));
@@ -25,7 +25,7 @@ self.addEventListener("fetch", (event) => {
           caches.open(CACHE).then((cache) => cache.put(request, copy));
           return response;
         })
-        .catch(() => caches.match(request).then((cached) => cached || caches.match("/workspace"))),
+        .catch(() => caches.match(request).then((cached) => cached || caches.match("/workspace/"))),
     );
     return;
   }

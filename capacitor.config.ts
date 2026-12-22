@@ -13,10 +13,12 @@ const config: CapacitorConfig = {
     ? {
         url: serverUrl,
         cleartext: serverUrl.startsWith("http://"),
-        appStartPath: "/workspace",
+        appStartPath: "/workspace/index.html",
       }
     : {
-        appStartPath: "/workspace",
+        // Dotted path required: Capacitor's html5mode local server would
+        // otherwise serve the root landing document for "/workspace".
+        appStartPath: "/workspace/index.html",
       },
   android: {
     allowMixedContent: false,
