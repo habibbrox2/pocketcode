@@ -282,7 +282,7 @@ Feature requests are welcome! Please:
    ```bash
    git push origin feature/amazing-feature
    ```
-6. **Open a Pull Request** against `master` branch
+6. **Open a Pull Request** against `main` branch
 7. **Fill the PR template** with:
    - Description of changes
    - Type of change (feat, fix, docs, chore, etc.)
