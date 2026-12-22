@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Tag name (e.g. v1.0.0)'
-        required: true
-        default: 'v1.0.0'
+        description: 'Tag name (leave empty for automatic next version, e.g. v1.0.2)'
+        required: false
+        default: ''
       release_title:
         description: 'Release title'
         required: false
@@ -26,6 +26,32 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: 🏷️ Resolve version tag
+        id: version
+        shell: bash
+        run: |
+          INPUT_TAG="${{ steps.version.outputs.tag }}"
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            LAST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+            if [ -z "$LAST_TAG" ]; then
+              TAG="v1.0.0"
+            else
+              VERSION="${LAST_TAG#v}"
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+              PATCH=$((PATCH + 1))
+              TAG="v${MAJOR}.${MINOR}.${PATCH}"
+            fi
+          fi
+          VERSION_NAME="${TAG#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION_NAME"
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $TAG (versionName=$VERSION_NAME, versionCode=$VERSION_CODE)"
 
       - name: 📋 Setup Node.js
         uses: actions/setup-node@v4
@@ -78,6 +104,8 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
           export RELEASE_STORE_FILE="$RUNNER_TEMP/release.keystore"
           chmod +x android/gradlew
@@ -88,7 +116,7 @@ jobs:
         id: assets
         shell: bash
         run: |
-          TAG="${{ github.event.inputs.tag_name }}"
+          TAG="${{ steps.version.outputs.tag }}"
           APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SRC" ]; then
             echo "::error::Release APK not found at $APK_SRC"
@@ -106,7 +134,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.event.inputs.tag_name }}"
+          TAG="${{ steps.version.outputs.tag }}"
           TITLE="${{ github.event.inputs.release_title }}"
           NOTES="${{ github.event.inputs.release_notes }}"
           if [ -z "$TITLE" ]; then TITLE="PocketCode $TAG (FOSS)"; fi
@@ -132,5 +160,5 @@ jobs:
       - name: ✅ Release summary
         shell: bash
         run: |
-          echo "Published ${{ github.event.inputs.tag_name }} with signed FOSS APK."
+          echo "Published ${{ steps.version.outputs.tag }} with signed FOSS APK."
           echo "Asset: ${{ steps.assets.outputs.apk }}"
