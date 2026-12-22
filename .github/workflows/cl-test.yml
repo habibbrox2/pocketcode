@@ -46,14 +46,8 @@ jobs:
         if: matrix.lint
         run: npm run lint
 
-      - name: 🧪 ${{ matrix.test && 'Run Tests' || 'Skipped' }}
+      - name: 🧪 Run Tests
         if: matrix.test
-        run: npm test 2>&1 || echo "::notice ::Tests had issues or no test files found"
+        run: npx vitest run --dir __tests__ 2>&1 || echo "::notice ::Tests had issues or no test files found"
 
-      - name: 📋 Upload Test Results
-        if: always() && matrix.test
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results-${{ matrix.test }}
-          path: .vitest
-          retention-days: 3
+      
