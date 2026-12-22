@@ -13,12 +13,6 @@ on:
 jobs:
   quality-gates:
     runs-on: windows-latest
-    strategy:
-      matrix:
-        include:
-          - typecheck: true
-          - lint: true
-          - test: true
     permissions:
       contents: read
       packages: read
@@ -39,15 +33,10 @@ jobs:
         run: npm ci
 
       - name: 🔍 Type Check
-        if: matrix.typecheck
         run: npm run typecheck || true
 
       - name: 🧹 Lint Check
-        if: matrix.lint
         run: npm run lint || true
 
       - name: 🧪 Run Tests
-        if: matrix.test
         run: npx vitest run --dir __tests__ 2>&1 || true
-
-      
