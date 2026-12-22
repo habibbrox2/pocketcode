@@ -14,12 +14,12 @@ on:
         description: 'Release notes'
         required: false
 
+permissions:
+  contents: write
+
 jobs:
-  quality-gates:
+  release:
     runs-on: windows-latest
-    permissions:
-      contents: write
-      packages: write
 
     steps:
       - name: 🛤️ Checkout repository
@@ -36,58 +36,98 @@ jobs:
       - name: 📦 Install dependencies
         run: npm ci
 
-      - name: 🔍 Type Check
+      - name: 🔎 Type Check
         run: npm run typecheck
 
       - name: 🧹 Lint Check
         run: npm run lint
 
       - name: 🧪 Run Tests
-        run: npm test 2>&1 || echo "::warning ::Tests had issues but continuing with release"
-
-      - name: 📋 Show Test Results
-        if: always()
-        run: |
-          if [ -f "coverage*.json" ]; then
-            echo "Coverage report found"
-          fi
-          echo "✅ Quality gates completed"
+        run: npm test
 
       - name: 📱 Sync Capacitor Android
         run: npx cap sync android
 
-      - name: 📦 Generate Release Tag
-        id: generate
-        run: |
-          TAG=${{ github.event.inputs.tag_name || 'v1.0.0' }}
-          TITLE=${{ github.event.inputs.release_title || 'PocketCode Release' }}
-          NOTES=${{ github.event.inputs.release_notes || 'Automated release from GitHub Actions' }}
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "title=$TITLE" >> $GITHUB_OUTPUT
-          echo "notes=$NOTES" >> $GITHUB_OUTPUT
-
-      - name: 📦 Create GitHub Release
-        uses: actions/create-release@v1
+      - name: ☕ Set up Java
+        uses: actions/setup-java@v4
         with:
-          tag_name: ${{ steps.generate.outputs.tag || github.event.inputs.tag_name || 'v1.0.0' }}
-          name: ${{ steps.generate.outputs.title || 'PocketCode Release' }}
-          body: ${{ steps.generate.outputs.notes || '' }}
-          draft: false
-          prerelease: false
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
 
-      - name: 📤 Upload APK to Release
-        if: success()
-        uses: actions/upload-release-asset@v1
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: android/app/build/outputs/apk/debug/app-debug.apk
-          asset_name: pocketcode-debug-apk-${{ steps.generate.outputs.tag || github.event.inputs.tag_name || 'v1.0.0' }}.apk
-          asset_content_type: application/vnd.android.package-archive
+      - name: 🤖 Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: 📤 Auto-Publish Android App
-        if: success()
+      - name: 🔐 Prepare signing keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "🌟 Release ${{ steps.generate.outputs.tag || github.event.inputs.tag_name || 'v1.0.0' }} published successfully!"
-          echo "✅ Quality gates passed: TypeScript, Lint, Tests"
-          echo "📱 Debug APK built and uploaded to release"
-          echo "🚀 Ready for store deployment"
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret (base64-encoded .jks/.keystore)."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+
+      - name: 🏗️ Build signed FOSS release APK
+        shell: bash
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export RELEASE_STORE_FILE="$RUNNER_TEMP/release.keystore"
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleRelease --no-daemon
+
+      - name: 📦 Prepare release assets
+        id: assets
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag_name }}"
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Release APK not found at $APK_SRC"
+            ls -la android/app/build/outputs/apk/release || true
+            exit 1
+          fi
+          OUT="pocketcode-foss-${TAG}.apk"
+          cp "$APK_SRC" "$OUT"
+          sha256sum "$OUT" > "$OUT.sha256"
+          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
+          echo "checksum=$OUT.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: 🏷️ Create tag and publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag_name }}"
+          TITLE="${{ github.event.inputs.release_title }}"
+          NOTES="${{ github.event.inputs.release_notes }}"
+          if [ -z "$TITLE" ]; then TITLE="PocketCode $TAG (FOSS)"; fi
+          if [ -z "$NOTES" ]; then NOTES="Automated signed FOSS release for $TAG."; fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists locally."
+          else
+            git tag "$TAG"
+          fi
+          git push origin "refs/tags/$TAG" || echo "Tag may already exist on remote."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${{ steps.assets.outputs.apk }}" "${{ steps.assets.outputs.checksum }}" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" "${{ steps.assets.outputs.apk }}" "${{ steps.assets.outputs.checksum }}" --title "$TITLE" --notes "$NOTES" --latest
+          fi
+
+      - name: ✅ Release summary
+        shell: bash
+        run: |
+          echo "Published ${{ github.event.inputs.tag_name }} with signed FOSS APK."
+          echo "Asset: ${{ steps.assets.outputs.apk }}"
