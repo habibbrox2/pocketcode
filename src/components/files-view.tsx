@@ -17,16 +17,11 @@ import {
   X,
 } from "lucide-react";
 import type { BootstrapDTO, FileDTO, ProjectDTO } from "@/lib/types";
+import { apiFetch, parseApiResponse } from "@/lib/api-client";
 
 function languageFor(path: string) {
   const extension = path.split(".").pop()?.toLowerCase();
   return ({ ts: "TypeScript", tsx: "TypeScript React", js: "JavaScript", json: "JSON", md: "Markdown", kt: "Kotlin", xml: "XML", css: "CSS", html: "HTML" } as Record<string, string>)[extension ?? ""] ?? "Plain text";
-}
-
-async function parseResponse(response: Response) {
-  const data = await response.json() as { error?: string };
-  if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status})`);
-  return data;
 }
 
 export function FilesView({
@@ -65,8 +60,7 @@ export function FilesView({
     if (!selected || !dirty) return;
     setBusy("save"); setError(""); setNotice("");
     try {
-      const response = await fetch("/api/files", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ fileId: selected.id, content: draft, expectedUpdatedAt: selected.updatedAt }) });
-      const result = await parseResponse(response) as { file: FileDTO };
+      const result = await parseApiResponse<{ file: FileDTO }>(await apiFetch("/api/files", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ fileId: selected.id, content: draft, expectedUpdatedAt: selected.updatedAt }) }));
       onFileSaved(result.file);
       setNotice(`Saved ${result.file.path}`);
     } catch (cause) {
@@ -78,8 +72,7 @@ export function FilesView({
     if (!newPath.trim()) return;
     setBusy("create"); setError("");
     try {
-      const response = await fetch("/api/files", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, path: newPath, content: "" }) });
-      const result = await parseResponse(response) as { file: FileDTO; workspace: BootstrapDTO };
+      const result = await parseApiResponse<{ file: FileDTO; workspace: BootstrapDTO }>(await apiFetch("/api/files", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, path: newPath, content: "" }) }));
       onWorkspace(result.workspace);
       onSelect(result.file.path);
       setNewPath(""); setCreating(false); setNotice(`Created ${result.file.path}`);
@@ -90,8 +83,7 @@ export function FilesView({
   const check = async (all = false) => {
     setBusy("check"); setError(""); setCheckOutput("");
     try {
-      const response = await fetch("/api/checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, paths: all ? undefined : selected ? [selected.path] : undefined }) });
-      const result = await parseResponse(response) as { output: string };
+      const result = await parseApiResponse<{ output: string }>(await apiFetch("/api/checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, paths: all ? undefined : selected ? [selected.path] : undefined }) }));
       setCheckOutput(result.output);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Checks failed"); }
     finally { setBusy(null); }

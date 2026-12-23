@@ -7,15 +7,10 @@ import {
   Pin, PinOff, PlugZap, Plus, Search, Server, Settings2, SlidersHorizontal, Trash2,
 } from "lucide-react";
 import { CONNECTOR_CATALOG } from "@/lib/connector-catalog";
+import { apiFetch, parseApiResponse } from "@/lib/api-client";
 import type { ConnectorDTO, ProjectDTO } from "@/lib/types";
 import type { ScreenProps } from "./settings-screens";
 import { NativeCard, NativeEmpty, NativeRow, NativeSectionLabel, NativeSheet, ScreenHeader } from "./screen-ui";
-
-async function parseResponse(response: Response) {
-  const result = await response.json() as { error?: string };
-  if (!response.ok) throw new Error(result.error ?? `Request failed (${response.status})`);
-  return result;
-}
 
 export function ProjectsScreen(props: ScreenProps) {
   const [query, setQuery] = useState("");
@@ -27,8 +22,8 @@ export function ProjectsScreen(props: ScreenProps) {
   const pinned = projects.filter((project) => project.isPinned);
   const togglePin = async (project: ProjectDTO) => {
     try {
-      const result = await parseResponse(await fetch("/api/projects", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: project.id, isPinned: !project.isPinned }) }));
-      const latest = await parseResponse(await fetch("/api/bootstrap")) as typeof props.data;
+      const result = await parseApiResponse(await apiFetch("/api/projects", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: project.id, isPinned: !project.isPinned }) }));
+      const latest = await parseApiResponse<typeof props.data>(await apiFetch("/api/bootstrap"));
       props.onWorkspace(latest); props.notify(project.isPinned ? "Project unpinned" : "Project pinned");
       void result;
     } catch (error) { props.notify(error instanceof Error ? error.message : "Could not update project", true); }
@@ -37,9 +32,9 @@ export function ProjectsScreen(props: ScreenProps) {
     setBusy(true);
     try {
       const existing = props.data.sessions.find((session) => session.projectId === project.id);
-      const result = await parseResponse(await fetch(existing ? `/api/bootstrap?sessionId=${existing.id}` : "/api/sessions", existing ? undefined : {
+      const result = await parseApiResponse<typeof props.data>(await apiFetch(existing ? `/api/bootstrap?sessionId=${existing.id}` : "/api/sessions", existing ? undefined : {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, providerId: props.data.activeSession?.providerId }),
-      })) as typeof props.data;
+      }));
       props.onWorkspace(result); props.onBack(); props.notify(`Opened ${project.name}`);
     } catch (error) { props.notify(error instanceof Error ? error.message : "Could not open project", true); }
     finally { setBusy(false); }
@@ -47,7 +42,7 @@ export function ProjectsScreen(props: ScreenProps) {
   const create = async () => {
     if (!name.trim()) return; setBusy(true);
     try {
-      const result = await parseResponse(await fetch("/api/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, description, providerId: props.data.activeSession?.providerId }) })) as { workspace: typeof props.data };
+      const result = await parseApiResponse<{ workspace: typeof props.data }>(await apiFetch("/api/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, description, providerId: props.data.activeSession?.providerId }) }));
       props.onWorkspace(result.workspace); setCreating(false); setName(""); setDescription(""); props.onBack(); props.notify("Project and first session created");
     } catch (error) { props.notify(error instanceof Error ? error.message : "Could not create project", true); }
     finally { setBusy(false); }
@@ -69,15 +64,15 @@ export function ConnectorsScreen(props: ScreenProps) {
   const [editing, setEditing] = useState<ConnectorDTO | null>(null);
   const [selected, setSelected] = useState<ConnectorDTO | null>(null);
   const configured = props.data.connectors;
-  const refresh = async () => props.onWorkspace(await parseResponse(await fetch("/api/bootstrap")) as typeof props.data);
+  const refresh = async () => props.onWorkspace(await parseApiResponse<typeof props.data>(await apiFetch("/api/bootstrap")));
   const test = async (connector: ConnectorDTO) => {
     try {
-      const result = await parseResponse(await fetch("/api/connectors/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: connector.id }) }));
-      await refresh(); props.notify(`Discovered ${(result as { connector: ConnectorDTO }).connector.tools.length} remote tools`); void result;
+      const result = await parseApiResponse<{ connector: ConnectorDTO }>(await apiFetch("/api/connectors/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: connector.id }) }));
+      await refresh(); props.notify(`Discovered ${result.connector.tools.length} remote tools`); void result;
     } catch (error) { await refresh(); props.notify(error instanceof Error ? error.message : "Discovery failed", true); }
   };
   const toggle = async (connector: ConnectorDTO, enabled: boolean) => {
-    try { await parseResponse(await fetch("/api/connectors", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: connector.id, enabled }) })); await refresh(); }
+    try { await parseApiResponse(await apiFetch("/api/connectors", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: connector.id, enabled }) })); await refresh(); }
     catch (error) { props.notify(error instanceof Error ? error.message : "Could not update connector", true); }
   };
   return <><ScreenHeader title="Connectors" onBack={props.onBack} action={<button className={`native-circle-button ${menu ? "selected" : ""}`} onClick={() => setMenu((value) => !value)}><Plus size={22} /></button>} /><div className="native-screen-scroll">
@@ -87,7 +82,7 @@ export function ConnectorsScreen(props: ScreenProps) {
     <NativeSectionLabel>Configured MCP connectors · {configured.length}</NativeSectionLabel>{configured.map((connector) => <NativeCard key={connector.id} className="configured-connector"><button className="connector-config-main" onClick={() => setSelected(connector)}><span className="connector-server-icon"><Server size={21} /></span><span><strong>{connector.name}</strong><small>{connector.url}</small><em className={connector.status}>{connector.status === "connected" ? `${connector.tools.length} tools discovered` : connector.status === "failed" ? connector.lastError : "Discovery required"}</em></span><ChevronRight size={18} /></button><footer><button onClick={() => test(connector)}><PlugZap size={15} /> Test & discover</button><NativeRow title={connector.enabled ? "Enabled" : "Disabled"} toggle={{ checked: connector.enabled, onChange: (value) => toggle(connector, value) }} /></footer></NativeCard>)}{!configured.length && <NativeEmpty icon={<Network size={28} />} title="No custom connectors" description="Browse integration requirements or add a real streamable-HTTP MCP endpoint." />}
     {props.data.preferences.connectorDiscovery && <button className="native-outline-button" onClick={() => props.onNavigate("connectorBrowse")}><BookOpen size={17} /> Browse connector directory</button>}
     <CustomConnectorSheet open={customOpen} connector={editing} onClose={() => setCustomOpen(false)} onSaved={async () => { await refresh(); setCustomOpen(false); props.notify("Connector saved. Test discovery before using its tools."); }} notify={props.notify} />
-    <ConnectorDetailSheet connector={selected} onClose={() => setSelected(null)} onEdit={() => { if (selected) { setEditing(selected); setSelected(null); setCustomOpen(true); } }} onDelete={async () => { if (!selected || !window.confirm(`Delete ${selected.name}?`)) return; try { await parseResponse(await fetch(`/api/connectors?id=${selected.id}`, { method: "DELETE" })); await refresh(); setSelected(null); props.notify("Connector deleted"); } catch (error) { props.notify(error instanceof Error ? error.message : "Delete failed", true); } }} />
+    <ConnectorDetailSheet connector={selected} onClose={() => setSelected(null)} onEdit={() => { if (selected) { setEditing(selected); setSelected(null); setCustomOpen(true); } }} onDelete={async () => { if (!selected || !window.confirm(`Delete ${selected.name}?`)) return; try { await parseApiResponse(await apiFetch(`/api/connectors?id=${selected.id}`, { method: "DELETE" })); await refresh(); setSelected(null); props.notify("Connector deleted"); } catch (error) { props.notify(error instanceof Error ? error.message : "Delete failed", true); } }} />
   </div></>;
 }
 
@@ -100,7 +95,7 @@ export function ConnectorBrowseScreen(props: ScreenProps) {
   const filtered = useMemo(() => CONNECTOR_CATALOG.filter((item) => (category === "All" || item.category === category) && `${item.name} ${item.description}`.toLowerCase().includes(query.toLowerCase())), [category, query]);
   return <><ScreenHeader title="Browse connectors" onBack={props.onBack} action={<SlidersHorizontal size={21} />} /><div className="native-screen-scroll"><div className="native-search"><Search size={20} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search connectors" /></div><div className="connector-categories">{categories.map((item) => <button key={item} className={category === item ? "active" : ""} onClick={() => setCategory(item)}>{item}</button>)}</div><NativeCard className="connector-catalog">{filtered.map((item) => <button key={item.id} onClick={() => setSelected(item)}><span className="catalog-mark" style={{ background: `${item.color}16`, color: item.color }}>{item.mark}</span><span><strong>{item.name}{item.interactive && <em>Interactive</em>}</strong><small>{item.description}</small></span><ChevronRight size={18} /></button>)}{!filtered.length && <NativeEmpty icon={<Search size={26} />} title="No connectors found" description="Try another category or search phrase." />}</NativeCard><p className="native-inline-note">Catalog entries explain integration requirements. Selecting one never claims an OAuth connection. Add a trusted MCP endpoint to perform real discovery and tool calls.</p></div>
     <NativeSheet open={Boolean(selected)} title={selected?.name ?? "Connector"} onClose={() => setSelected(null)}>{selected && <><div className="catalog-detail-mark" style={{ background: `${selected.color}16`, color: selected.color }}>{selected.mark}</div><p className="native-sheet-copy">{selected.description}</p><div className="catalog-requirement"><KeyRound size={18} /><span><strong>Connection requirement</strong><small>{selected.auth}</small></span></div><a className="native-outline-button" href={selected.docs} target="_blank" rel="noreferrer"><Globe2 size={17} /> Official integration documentation <ArrowUpRight size={15} /></a><button className="native-black-button" onClick={() => setCustomOpen(true)}><Plus size={17} /> Configure an MCP endpoint</button><p className="native-inline-note">You are responsible for the bridge’s permissions and trustworthiness. Pocket Harness validates the actual MCP handshake and tools/list response.</p></>}</NativeSheet>
-    <CustomConnectorSheet open={customOpen} connector={null} preset={selected} onClose={() => setCustomOpen(false)} onSaved={async () => { props.onWorkspace(await parseResponse(await fetch("/api/bootstrap")) as typeof props.data); setCustomOpen(false); setSelected(null); props.notify("Connector saved. Open Connectors to test discovery."); }} notify={props.notify} />
+    <CustomConnectorSheet open={customOpen} connector={null} preset={selected} onClose={() => setCustomOpen(false)} onSaved={async () => { props.onWorkspace(await parseApiResponse<typeof props.data>(await apiFetch("/api/bootstrap"))); setCustomOpen(false); setSelected(null); props.notify("Connector saved. Open Connectors to test discovery."); }} notify={props.notify} />
   </>;
 }
 
@@ -115,7 +110,7 @@ function CustomConnectorSheet({ open, connector, preset, onClose, onSaved, notif
   const save = async () => {
     if (!name.trim() || !url.trim()) return; setBusy(true);
     try {
-      await parseResponse(await fetch("/api/connectors", { method: connector ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: connector?.id, name, url, token, category: preset?.category ?? connector?.category ?? "Custom", description: preset?.description ?? connector?.description }) }));
+      await parseApiResponse(await apiFetch("/api/connectors", { method: connector ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: connector?.id, name, url, token, category: preset?.category ?? connector?.category ?? "Custom", description: preset?.description ?? connector?.description }) }));
       onSaved();
     } catch (error) { notify(error instanceof Error ? error.message : "Could not save connector", true); }
     finally { setBusy(false); }

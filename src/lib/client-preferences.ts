@@ -2,8 +2,10 @@
 
 import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
+import { normalizeApiBase } from "./api-client";
 
 const KEY = "pocket-harness-workspace-v1";
+const SERVER_KEY = "pocket-harness-server-url-v1";
 
 export type WorkspacePreferences = {
   sessionId?: string;
@@ -29,6 +31,29 @@ export async function writeWorkspacePreferences(value: WorkspacePreferences) {
   try {
     if (Capacitor.isNativePlatform()) await Preferences.set({ key: KEY, value: raw });
     else window.localStorage.setItem(KEY, raw);
+  } catch {
+    // Persistence is best-effort when browser storage is unavailable.
+  }
+}
+
+export async function readServerUrl(): Promise<string | undefined> {
+  try {
+    const raw = Capacitor.isNativePlatform()
+      ? (await Preferences.get({ key: SERVER_KEY })).value
+      : window.localStorage.getItem(SERVER_KEY);
+    if (!raw) return undefined;
+    const normalized = normalizeApiBase(raw) || undefined;
+    if (Capacitor.isNativePlatform() && normalized && !normalized.startsWith("https://")) return undefined;
+    return normalized;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function writeServerUrl(value: string) {
+  try {
+    if (Capacitor.isNativePlatform()) await Preferences.set({ key: SERVER_KEY, value });
+    else window.localStorage.setItem(SERVER_KEY, value);
   } catch {
     // Persistence is best-effort when browser storage is unavailable.
   }

@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type { BootstrapDTO, ProviderDTO, ProviderProtocol } from "@/lib/types";
+import { apiFetch, parseApiResponse } from "@/lib/api-client";
 
 const presets: Array<{
   name: string;
@@ -47,12 +48,6 @@ const emptyForm: Form = {
   maxTokens: 4096,
   temperature: 0.2,
 };
-
-async function responseJSON(response: Response) {
-  const data = (await response.json()) as { error?: string };
-  if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status})`);
-  return data;
-}
 
 export function ProviderModal({
   open,
@@ -98,12 +93,11 @@ export function ProviderModal({
     setError("");
     setTestResult(null);
     try {
-      const response = await fetch("/api/providers/test", {
+      const result = await parseApiResponse<{ latencyMs: number; reply: string }>(await apiFetch("/api/providers/test", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ...form, providerId: provider?.id }),
-      });
-      const result = await responseJSON(response) as { latencyMs: number; reply: string };
+      }));
       setTestResult(result);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Connection test failed");
@@ -116,12 +110,11 @@ export function ProviderModal({
     setBusy("save");
     setError("");
     try {
-      const response = await fetch(provider ? `/api/providers/${provider.id}` : "/api/providers", {
+      const result = await parseApiResponse<{ provider: ProviderDTO; workspace: BootstrapDTO }>(await apiFetch(provider ? `/api/providers/${provider.id}` : "/api/providers", {
         method: provider ? "PATCH" : "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ...form, isActive: true }),
-      });
-      const result = await responseJSON(response) as { provider: ProviderDTO; workspace: BootstrapDTO };
+      }));
       await onSaved(result.provider, result.workspace);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save provider");
@@ -135,8 +128,7 @@ export function ProviderModal({
     setBusy("delete");
     setError("");
     try {
-      const response = await fetch(`/api/providers/${provider.id}`, { method: "DELETE" });
-      const result = await responseJSON(response) as { workspace: BootstrapDTO };
+      const result = await parseApiResponse<{ workspace: BootstrapDTO }>(await apiFetch(`/api/providers/${provider.id}`, { method: "DELETE" }));
       onDeleted(result.workspace);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not delete provider");

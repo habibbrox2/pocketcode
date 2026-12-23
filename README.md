@@ -38,8 +38,8 @@ npx cap android
 | Setting | Value | Description |
 |---|---|---|
 | `appId` | `app.pocketharness.claude` | Android package namespace |
-| `appName` | `Pocket Harness` | App display name |
-| `webDir` | `public` | Static web assets directory |
+| `appName` | `Pocket Code` | App display name |
+| `webDir` | `out` | Static web assets directory copied by Capacitor |
 | `minSdkVersion` | `24` | Android 7.0 (Nougat) |
 | `targetSdkVersion` | `36` | Android 13+ |
 
@@ -55,10 +55,18 @@ npx cap android
 
 ## 📱 Android Development
 
-1. Ensure PostgreSQL is reachable by the Next.js server
-2. Leave `CAPACITOR_SERVER_URL` unset for emulator (`http://10.0.2.2:3000/workspace`)
-3. Open `android/` in Android Studio, sync Gradle, then run on emulator/device
-4. For physical devices, set `CAPACITOR_SERVER_URL` to an HTTPS URL
+The APK bundles the interface as a static export. The workspace data and provider calls still live in the Next.js/PostgreSQL backend, so the app must be pointed at a running backend:
+
+- **On first launch:** enter the HTTPS backend address (for example `https://pocket.example.com`) and tap **Connect to server**. The app checks `GET /api/health` before saving the URL on the device. You can change it later from **More → App → Pocket Code server**.
+- **Baked-in URL:** set `NEXT_PUBLIC_API_BASE_URL` before building the static export: `NEXT_PUBLIC_API_BASE_URL=https://pocket.example.com npm run build:static`. In CI, pass the `api_base_url` workflow input or set the repository variable `NEXT_PUBLIC_API_BASE_URL`.
+- **Local shell build:** `npm run build:static` temporarily moves `src/app/api` and `src/proxy.ts` aside, builds the static bundle into `out/`, and restores them; then run `npx cap sync android`.
+- **CORS:** backend API routes allow Capacitor's local origins (`https://localhost`, `http://localhost`, `capacitor://localhost`). Add other origins with the comma-separated `API_CORS_ORIGINS` environment variable.
+- **Live reload:** set `CAPACITOR_SERVER_URL=https://your-host/workspace` before `npx cap sync android` to load the remote site directly instead of the bundled shell. HTTPS is required for release builds and reliable camera/microphone capture.
+
+1. Ensure PostgreSQL is reachable by the Next.js server.
+2. Start the backend and confirm `GET /api/health` returns `{"ok":true}`.
+3. Open `android/` in Android Studio, sync Gradle, then run on an emulator or device.
+4. Point the app at your backend URL on first launch (or bake `NEXT_PUBLIC_API_BASE_URL` into the build).
 
 ## 🖥️ Runtime App Screens System
 
