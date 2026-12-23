@@ -68,6 +68,20 @@ The APK bundles the interface as a static export. The workspace data and provide
 3. Open `android/` in Android Studio, sync Gradle, then run on an emulator or device.
 4. Point the app at your backend URL on first launch (or bake `NEXT_PUBLIC_API_BASE_URL` into the build).
 
+## AI Provider catalog
+
+- Provider presets include Anthropic, OpenAI, Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, Together AI, Fireworks AI, Ollama, and LM Studio, each with an icon badge.
+- **Fetch models** calls `POST /api/providers/models` (OpenAI-compatible and Anthropic `/v1/models`) and fills the model picker.
+- New providers can save multiple custom model IDs at once as separate selectable provider entries.
+
+## E2B sandbox execution
+
+Set `E2B_API_KEY` on the Next.js backend (E2B Hobby is $0 with $100 one-time usage credit), then enable **Capabilities → E2B sandbox**. The agent receives an approval-gated `sandbox_run_command` tool that syncs project files into an isolated E2B Linux sandbox, runs the command, returns exit code/stdout/stderr, and kills the sandbox when the run finishes or fails.
+
+## Embedded Android local server
+
+The Android app now runs a native Kotlin **Ktor** HTTP server bound to `127.0.0.1:4317` with a **Room/SQLite** database. It serves the bundled static UI and implements the workspace, provider, session, file, export, and agent APIs locally; provider model calls go directly from Kotlin. No remote backend is required.
+
 ## 🖥️ Runtime App Screens System
 
 Pocket Harness includes a native-style screen navigation system with the following components:

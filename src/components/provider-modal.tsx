@@ -3,15 +3,29 @@
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
+  Bot,
+  Brain,
   Check,
   ChevronDown,
   CircleAlert,
+  Cloud,
+  Code2,
+  Cpu,
+  Flame,
+  Globe2,
   KeyRound,
+  Layers,
   LoaderCircle,
   LockKeyhole,
   PlugZap,
+  Plus,
+  RefreshCw,
+  Server,
+  Sparkles,
   Trash2,
+  Wind,
   X,
+  Zap,
 } from "lucide-react";
 import type { BootstrapDTO, ProviderDTO, ProviderProtocol } from "@/lib/types";
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
@@ -22,11 +36,21 @@ const presets: Array<{
   baseUrl: string;
   model: string;
   note: string;
+  color: string;
+  icon: typeof Bot;
 }> = [
-  { name: "Anthropic", protocol: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", note: "Native Messages + tool_use" },
-  { name: "OpenAI", protocol: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini", note: "Chat Completions + functions" },
-  { name: "OpenRouter", protocol: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4.5", note: "Gateway with many models" },
-  { name: "Ollama / local", protocol: "openai", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:7b", note: "Loopback means the backend host" },
+  { name: "Anthropic", protocol: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", note: "Native Messages + tool_use", color: "#d97757", icon: Brain },
+  { name: "OpenAI", protocol: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini", note: "Chat Completions + functions", color: "#10a37f", icon: Sparkles },
+  { name: "Google Gemini", protocol: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", note: "Gemini via OpenAI-compatible API", color: "#4285f4", icon: Globe2 },
+  { name: "OpenRouter", protocol: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4.5", note: "Gateway with many models", color: "#8b5cf6", icon: Layers },
+  { name: "Groq", protocol: "openai", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", note: "Fast hosted inference", color: "#f55036", icon: Zap },
+  { name: "Mistral", protocol: "openai", baseUrl: "https://api.mistral.ai/v1", model: "mistral-large-latest", note: "Mistral and Codestral", color: "#ff7000", icon: Wind },
+  { name: "DeepSeek", protocol: "openai", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", note: "DeepSeek coding models", color: "#4d6bfe", icon: Bot },
+  { name: "xAI Grok", protocol: "openai", baseUrl: "https://api.x.ai/v1", model: "grok-4", note: "Grok model API", color: "#111827", icon: Cpu },
+  { name: "Together AI", protocol: "openai", baseUrl: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", note: "Open model hosting", color: "#0ea5e9", icon: Server },
+  { name: "Fireworks AI", protocol: "openai", baseUrl: "https://api.fireworks.ai/inference/v1", model: "accounts/fireworks/models/llama-v3p3-70b-instruct", note: "Fast model serving", color: "#ef4444", icon: Flame },
+  { name: "Ollama / local", protocol: "openai", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:7b", note: "Loopback means the backend host", color: "#6b7280", icon: Code2 },
+  { name: "LM Studio", protocol: "openai", baseUrl: "http://127.0.0.1:1234/v1", model: "local-model", note: "Local OpenAI-compatible server", color: "#2563eb", icon: Cloud },
 ];
 
 type Form = {
@@ -63,14 +87,18 @@ export function ProviderModal({
   onDeleted: (workspace: BootstrapDTO) => void;
 }) {
   const [form, setForm] = useState<Form>(emptyForm);
-  const [busy, setBusy] = useState<"test" | "save" | "delete" | null>(null);
+  const [busy, setBusy] = useState<"test" | "save" | "delete" | "models" | null>(null);
   const [error, setError] = useState("");
   const [testResult, setTestResult] = useState<{ latencyMs: number; reply: string } | null>(null);
+  const [models, setModels] = useState<string[]>([]);
+  const [selectedModels, setSelectedModels] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open) return;
     setError("");
     setTestResult(null);
+    setModels([]);
+    setSelectedModels([]);
     setForm(provider ? {
       name: provider.name,
       protocol: provider.protocol,
@@ -86,6 +114,36 @@ export function ProviderModal({
     setForm((current) => ({ ...current, [key]: value }));
     setTestResult(null);
     setError("");
+  };
+
+  const fetchModels = async () => {
+    setBusy("models");
+    setError("");
+    try {
+      const result = await parseApiResponse<{ models: string[] }>(await apiFetch("/api/providers/models", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          providerId: provider?.id,
+          protocol: form.protocol,
+          baseUrl: form.baseUrl,
+          apiKey: form.apiKey,
+        }),
+      }));
+      setModels(result.models);
+      if (result.models.length && !form.model.trim()) update("model", result.models[0]);
+      if (!result.models.length) setError("The provider returned no models. Enter a custom model identifier manually.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not fetch provider models");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const addCurrentModel = () => {
+    const value = form.model.trim();
+    if (!value) return;
+    setSelectedModels((current) => current.includes(value) ? current : [...current, value]);
   };
 
   const test = async () => {
@@ -110,10 +168,13 @@ export function ProviderModal({
     setBusy("save");
     setError("");
     try {
+      const modelsToSave = !provider && selectedModels.length
+        ? Array.from(new Set([form.model.trim(), ...selectedModels].filter(Boolean)))
+        : undefined;
       const result = await parseApiResponse<{ provider: ProviderDTO; workspace: BootstrapDTO }>(await apiFetch(provider ? `/api/providers/${provider.id}` : "/api/providers", {
         method: provider ? "PATCH" : "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...form, isActive: true }),
+        body: JSON.stringify({ ...form, isActive: true, ...(modelsToSave ? { models: modelsToSave } : {}) }),
       }));
       await onSaved(result.provider, result.workspace);
     } catch (cause) {
@@ -147,20 +208,25 @@ export function ProviderModal({
         </header>
         <div className="provider-modal-body">
           {!provider && <div className="preset-grid">
-            {presets.map((preset) => (
-              <button key={preset.name} className={`preset ${form.name === preset.name && form.baseUrl === preset.baseUrl ? "selected" : ""}`} onClick={() => {
-                setForm({ ...emptyForm, ...preset, apiKey: "" });
-                setError(""); setTestResult(null);
-              }}>
-                <span>{preset.name.slice(0, 1)}</span><div><strong>{preset.name}</strong><small>{preset.note}</small></div>{form.baseUrl === preset.baseUrl && <Check size={15} />}
-              </button>
-            ))}
+            {presets.map((preset) => {
+              const Icon = preset.icon;
+              return (
+                <button key={preset.name} className={`preset ${form.name === preset.name && form.baseUrl === preset.baseUrl ? "selected" : ""}`} onClick={() => {
+                  setForm({ ...emptyForm, ...preset, apiKey: "" });
+                  setModels([]); setSelectedModels([]);
+                  setError(""); setTestResult(null);
+                }}>
+                  <span style={{ background: `${preset.color}1f`, color: preset.color }}><Icon size={15} /></span><div><strong>{preset.name}</strong><small>{preset.note}</small></div>{form.baseUrl === preset.baseUrl && <Check size={15} />}
+                </button>
+              );
+            })}
           </div>}
           <div className="form-grid">
             <label><span>Display name</span><input value={form.name} onChange={(event) => update("name", event.target.value)} placeholder="My coding model" /></label>
             <label><span>Protocol</span><div className="select-wrap"><select value={form.protocol} onChange={(event) => update("protocol", event.target.value as ProviderProtocol)}><option value="anthropic">Anthropic Messages</option><option value="openai">OpenAI-compatible</option></select><ChevronDown size={15} /></div></label>
             <label className="full-field"><span>Base URL <small>/v1 is added only when missing</small></span><input value={form.baseUrl} onChange={(event) => update("baseUrl", event.target.value)} spellCheck={false} placeholder="https://your-endpoint.com/v1" /></label>
-            <label className="full-field"><span>Model identifier</span><input value={form.model} onChange={(event) => update("model", event.target.value)} spellCheck={false} placeholder="claude-sonnet-4-5" /></label>
+            <label className="full-field"><span>Model identifier <small>type a custom ID or fetch the provider list</small></span><div className="model-fetch-row"><input value={form.model} onChange={(event) => update("model", event.target.value)} spellCheck={false} placeholder="claude-sonnet-4-5" list="provider-model-options" /><button className="button button-ghost small" type="button" onClick={fetchModels} disabled={busy !== null || !form.baseUrl}>{busy === "models" ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />} Fetch models</button></div><datalist id="provider-model-options">{models.map((model) => <option key={model} value={model} />)}</datalist>{models.length > 0 && <select className="model-select" value={models.includes(form.model) ? form.model : ""} onChange={(event) => update("model", event.target.value)} aria-label="Fetched models"><option value="">{models.length} remote models available — choose one</option>{models.map((model) => <option key={model} value={model}>{model}</option>)}</select>}</label>
+            {!provider && <div className="full-field multi-model-field"><span>Multiple custom models <small>save several model IDs as separate provider entries</small></span><div className="model-chips">{selectedModels.map((model) => <button key={model} type="button" onClick={() => setSelectedModels((current) => current.filter((item) => item !== model))} aria-label={`Remove ${model}`}>{model} <X size={11} /></button>)}</div><button className="button button-ghost small" type="button" onClick={addCurrentModel} disabled={!form.model.trim() || selectedModels.includes(form.model.trim())}><Plus size={13} /> Add current model</button></div>}
             <label className="full-field"><span>API key {provider?.hasKey && <small>saved as {provider.keyHint}; leave blank to keep</small>}</span><div className="key-input"><KeyRound size={16} /><input type="password" value={form.apiKey} onChange={(event) => update("apiKey", event.target.value)} autoComplete="off" placeholder={provider?.hasKey ? "••••••••••••••••" : "Optional for keyless local servers"} /></div></label>
           </div>
           <details className="advanced-settings">
