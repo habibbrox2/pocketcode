@@ -34,6 +34,15 @@ export function getApiBase(): string {
   return apiBase;
 }
 
+export function isLoopbackApiBase(value: string): boolean {
+  return /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(value.trim().replace(/\/$/, ""));
+}
+
+export function isEmbeddedLocalOrigin(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.location.hostname === "127.0.0.1" && (window.location.port === "4317" || window.location.port === "");
+}
+
 export function setApiBase(value: string): void {
   apiBase = normalizeApiBase(value);
 }

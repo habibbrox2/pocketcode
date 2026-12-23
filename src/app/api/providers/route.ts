@@ -17,22 +17,37 @@ export async function POST(request: NextRequest) {
     const existing = await db.select({ id: providers.id, isActive: providers.isActive }).from(providers);
     const maxTokens = Math.min(64_000, Math.max(128, Number(body.maxTokens) || 4096));
     const temperature = Math.min(2, Math.max(0, Number(body.temperature) || 0));
-    const [provider] = await db
+    const name = requiredString(body.name, "Provider name", 80);
+    const baseUrl = validateBaseUrl(requiredString(body.baseUrl, "Base URL", 500));
+    const requestedModels = Array.isArray(body.models)
+      ? body.models.map((item) => String(item).trim()).filter(Boolean)
+      : [];
+    if (requestedModels.length > 20) throw new Error("Add at most 20 models per provider save.");
+    const modelList = requestedModels.length
+      ? Array.from(new Set(requestedModels))
+      : [requiredString(body.model, "Model", 160)];
+    if (modelList.some((model) => model.length > 160)) throw new Error("Model identifiers must be under 160 characters.");
+    const encrypted = encryptSecret(apiKey);
+    const hint = secretHint(apiKey);
+    const hasActive = existing.some((item) => item.isActive);
+    const inserted = await db
       .insert(providers)
-      .values({
-        name: requiredString(body.name, "Provider name", 80),
+      .values(modelList.map((model, index) => ({
+        name,
         protocol,
-        baseUrl: validateBaseUrl(requiredString(body.baseUrl, "Base URL", 500)),
-        model: requiredString(body.model, "Model", 160),
-        apiKeyEncrypted: encryptSecret(apiKey),
-        keyHint: secretHint(apiKey),
-        isActive: !existing.some((item) => item.isActive),
+        baseUrl,
+        model,
+        apiKeyEncrypted: encrypted,
+        keyHint: hint,
+        isActive: !hasActive && index === 0,
         maxTokens: Math.round(maxTokens),
         temperature,
-      })
+      })))
       .returning();
+    const provider = inserted[0];
+    if (!provider) throw new Error("Provider could not be created.");
     const workspace = await getBootstrap();
-    return NextResponse.json({ provider: providerDTO(provider), workspace }, { status: 201 });
+    return NextResponse.json({ provider: providerDTO(provider), providers: inserted.map(providerDTO), workspace }, { status: 201 });
   } catch (error) {
     return apiError(error);
   }

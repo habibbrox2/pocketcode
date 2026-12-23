@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { Cloud, LoaderCircle, Server } from "lucide-react";
-import { getApiBase, normalizeApiBase, setApiBase, testServerConnection } from "@/lib/api-client";
+import { getApiBase, isLoopbackApiBase, normalizeApiBase, setApiBase, testServerConnection } from "@/lib/api-client";
 import { writeServerUrl } from "@/lib/client-preferences";
 
 export function ServerSetup({
@@ -31,8 +31,8 @@ export function ServerSetup({
     try {
       const normalized = normalizeApiBase(value);
       if (!normalized) throw new Error("Enter your Pocket Code server URL.");
-      if (Capacitor.isNativePlatform() && normalized.startsWith("http://")) {
-        throw new Error("Android builds require an HTTPS server URL.");
+      if (Capacitor.isNativePlatform() && normalized.startsWith("http://") && !isLoopbackApiBase(normalized)) {
+        throw new Error("Android builds require HTTPS unless the server runs on local loopback (http://127.0.0.1).");
       }
       const connected = await testServerConnection(normalized);
       await writeServerUrl(connected);

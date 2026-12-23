@@ -26,7 +26,7 @@ import {
   X,
 } from "lucide-react";
 import type { AttachmentDTO, BootstrapDTO, FileDTO, MessageDTO, ProviderDTO } from "@/lib/types";
-import { apiFetch, getApiBase, parseApiResponse, setApiBase } from "@/lib/api-client";
+import { apiFetch, getApiBase, isEmbeddedLocalOrigin, isLoopbackApiBase, parseApiResponse, setApiBase } from "@/lib/api-client";
 import { readServerUrl, readWorkspacePreferences, writeWorkspacePreferences } from "@/lib/client-preferences";
 import { ChatView } from "./chat-view";
 import { FilesView } from "./files-view";
@@ -103,12 +103,14 @@ export function Workspace() {
     let cancelled = false;
     Promise.all([readWorkspacePreferences(), readServerUrl()]).then(([preferences, storedServer]) => {
       if (cancelled) return;
-      if (storedServer) setApiBase(storedServer);
+      const embeddedLocal = isEmbeddedLocalOrigin();
+      if (embeddedLocal) setApiBase("");
+      else if (storedServer) setApiBase(storedServer);
       if (preferences.tab) { hasStoredTab.current = true; setTab(preferences.tab); }
       if (preferences.selectedPath) setSelectedPath(preferences.selectedPath);
       const nativePlatform = Capacitor.isNativePlatform();
-      if (nativePlatform && getApiBase() && !getApiBase().startsWith("https://")) setApiBase("");
-      if (nativePlatform && !getApiBase()) {
+      if (!embeddedLocal && nativePlatform && getApiBase() && !getApiBase().startsWith("https://") && !isLoopbackApiBase(getApiBase())) setApiBase("");
+      if (!embeddedLocal && nativePlatform && !getApiBase()) {
         setServerSetupRequired(true);
         setInitialLoading(false);
         return;
