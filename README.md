@@ -74,9 +74,22 @@ The APK bundles the interface as a static export. The workspace data and provide
 - **Fetch models** calls `POST /api/providers/models` (OpenAI-compatible and Anthropic `/v1/models`) and fills the model picker.
 - New providers can save multiple custom model IDs at once as separate selectable provider entries.
 
-## E2B sandbox execution
+## CodeSandbox sandbox execution
 
-Set `E2B_API_KEY` on the Next.js backend (E2B Hobby is $0 with $100 one-time usage credit), then enable **Capabilities → E2B sandbox**. The agent receives an approval-gated `sandbox_run_command` tool that syncs project files into an isolated E2B Linux sandbox, runs the command, returns exit code/stdout/stderr, and kills the sandbox when the run finishes or fails.
+Set `CSB_API_KEY` on the Next.js backend (create a token at https://codesandbox.io/t/api), then enable **Capabilities → CodeSandbox sandbox**. The agent receives an approval-gated `sandbox_run_command` tool that syncs project files into an isolated CodeSandbox VM, runs the command, returns exit code/output, and hibernates the sandbox when the run finishes or fails.
+
+### Local CodeSandbox echo example
+
+1. Create an API token at https://codesandbox.io/t/api (enable the SDK scopes).
+2. Save it in a local `.env` file — never commit it:
+   ```env
+   CSB_API_KEY=your_codesandbox_token
+   ```
+3. Run the example:
+   ```bash
+   npm run example:codesandbox
+   ```
+   The script loads `.env` with `dotenv`, creates a CodeSandbox VM, runs `echo "Hello from CodeSandbox"`, prints the sandbox ID and output, then disconnects and disposes the client.
 
 ## Embedded Android local server
 

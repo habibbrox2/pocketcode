@@ -131,7 +131,7 @@ private suspend fun buildBootstrap(store: LocalStore, engine: LocalAgentEngine, 
             }
         })
         put("connectors", buildJsonArray { connectors.forEach { add(connectorDto(it)) } })
-        put("integrations", buildJsonObject { put("e2bConfigured", false) })
+        put("integrations", buildJsonObject { put("codeSandboxConfigured", false) })
     }
 }
 

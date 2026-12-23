@@ -143,7 +143,7 @@ export type BootstrapDTO = {
   memories: MemoryDTO[];
   connectors: ConnectorDTO[];
   integrations: {
-    e2bConfigured: boolean;
+    codeSandboxConfigured: boolean;
   };
 };
 

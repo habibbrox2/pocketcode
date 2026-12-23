@@ -7,7 +7,7 @@ export type AppPreferences = {
   webSearch: boolean;
   inlineVisualizations: boolean;
   fileTools: boolean;
-  e2bSandbox: boolean;
+  codeSandbox: boolean;
   networkEgress: boolean;
   toolAccess: "auto" | "on_demand" | "always";
   providerRetry: boolean;
@@ -35,7 +35,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   webSearch: false,
   inlineVisualizations: true,
   fileTools: true,
-  e2bSandbox: false,
+  codeSandbox: false,
   networkEgress: false,
   toolAccess: "auto",
   providerRetry: true,
@@ -58,7 +58,7 @@ export function sanitizePreferences(input: Record<string, unknown>, current: App
   const next = { ...current };
   const booleanKeys = [
     "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "inlineVisualizations",
-    "fileTools", "e2bSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked", "liveTranscript",
+    "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked", "liveTranscript",
     "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory",
   ] as const;
   for (const key of booleanKeys) if (typeof input[key] === "boolean") next[key] = input[key];
