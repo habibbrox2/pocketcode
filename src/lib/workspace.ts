@@ -25,7 +25,7 @@ import {
 import type { BootstrapDTO } from "./types";
 import { getAppPreferences } from "./preferences-store";
 import { connectorDTO } from "./connectors";
-import { isE2BConfigured } from "./e2b-sandbox";
+import { isCodeSandboxConfigured } from "./codesandbox-sandbox";
 
 export async function getBootstrap(requestedSessionId?: string | null): Promise<BootstrapDTO> {
   const seed = await ensureSeed();
@@ -91,7 +91,7 @@ export async function getBootstrap(requestedSessionId?: string | null): Promise<
     })),
     connectors: connectorRows.map(connectorDTO),
     integrations: {
-      e2bConfigured: isE2BConfigured(),
+      codeSandboxConfigured: isCodeSandboxConfigured(),
     },
   };
 }

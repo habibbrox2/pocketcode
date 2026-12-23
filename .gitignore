@@ -18,6 +18,7 @@ android/app/build/
 android/app/outputs/
 
 # Environment variables
+.env
 .env*.local
 
 # Swap

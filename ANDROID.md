@@ -8,7 +8,7 @@ The production APK bundles the interface and runs a native Kotlin **Ktor** local
 
 - **Local data:** providers, projects, files, sessions, runs, messages, approvals, preferences, and memories stay in on-device SQLite; provider API keys are encrypted with Android Keystore.
 - **Providers:** presets include Anthropic, OpenAI, Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, Together, Fireworks, Ollama, and LM Studio; remote model fetch and multi-model creation are supported.
-- **E2B:** the Next.js backend includes the approval-gated E2B sandbox tool (`E2B_API_KEY` required). The embedded Kotlin server currently keeps E2B disabled.
+- **CodeSandbox:** the Next.js backend includes the approval-gated CodeSandbox sandbox tool (`CSB_API_KEY` required). The embedded Kotlin server currently keeps CodeSandbox disabled.
 - **Live reload:** set `CAPACITOR_SERVER_URL=https://your-host/workspace` before `npx cap sync android` to bypass the local server for development.
 
 ## Live reload on emulator

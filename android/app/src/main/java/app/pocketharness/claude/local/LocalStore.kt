@@ -146,7 +146,7 @@ class LocalStore(context: Context) {
         put("webSearch", false)
         put("inlineVisualizations", true)
         put("fileTools", true)
-        put("e2bSandbox", false)
+        put("codeSandbox", false)
         put("networkEgress", false)
         put("toolAccess", "auto")
         put("providerRetry", true)
@@ -177,7 +177,7 @@ class LocalStore(context: Context) {
         val merged = current.toMutableMap()
         listOf(
             "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "inlineVisualizations",
-            "fileTools", "e2bSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked",
+            "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked",
             "liveTranscript", "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory",
         ).forEach { key ->
             val value = input[key] as? JsonPrimitive

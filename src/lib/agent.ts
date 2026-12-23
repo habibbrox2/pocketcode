@@ -17,13 +17,13 @@ import {
   previewMutation,
 } from "./harness-tools";
 import {
-  E2B_TOOL_NAME,
-  e2bSandboxTool,
-  isE2BConfigured,
-  killSandbox,
+  CODESANDBOX_TOOL_NAME,
+  codeSandboxTool,
+  isCodeSandboxConfigured,
+  releaseSandbox,
   runSandboxCommand,
   sandboxCommandPreview,
-} from "./e2b-sandbox";
+} from "./codesandbox-sandbox";
 
 type RawMessage = Record<string, unknown>;
 type TurnResult = { callId: string; content: string; isError?: boolean };
@@ -108,7 +108,7 @@ function appendToolResults(
 async function failRun(runId: string, sessionId: string, error: string) {
   const [run] = await db.select().from(runs).where(eq(runs.id, runId)).limit(1);
   const sandboxId = parseState(run?.state ?? null).sandboxId;
-  if (sandboxId) await killSandbox(sandboxId);
+  if (sandboxId) await releaseSandbox(sandboxId);
   await db
     .update(runs)
     .set({
@@ -136,15 +136,15 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
     savedMemories.length ? `User-approved memories:\n${savedMemories.map((memory) => `- ${memory.content}`).join("\n")}` : "",
     preferences.locationMetadata && preferences.deviceRegion ? `User-enabled coarse device region/timezone: ${preferences.deviceRegion}. Do not infer a precise location.` : "",
   ].filter(Boolean).join("\n\n");
-  const e2bEnabled = preferences.e2bSandbox && isE2BConfigured();
-  const sandboxNote = e2bEnabled
-    ? "\n\nE2B sandbox availability:\n- Use sandbox_run_command to run real shell commands and code in an isolated Linux sandbox with the current project files synced. Every command requires explicit user approval.\n- Sandbox-only file changes are ephemeral and do not modify saved project files. Use write_file, patch_file, and delete_file for durable edits."
+  const codeSandboxEnabled = preferences.codeSandbox && isCodeSandboxConfigured();
+  const sandboxNote = codeSandboxEnabled
+    ? "\n\nCodeSandbox sandbox availability:\n- Use sandbox_run_command to run real shell commands and code in an isolated CodeSandbox VM with the current project files synced. Every command requires explicit user approval.\n- Sandbox-only file changes are ephemeral and do not modify saved project files. Use write_file, patch_file, and delete_file for durable edits."
     : "";
   const systemPrompt = `${session.systemPrompt || DEFAULT_SYSTEM_PROMPT}${personalization ? `\n\n${personalization}` : ""}${sandboxNote}`;
   const remoteTools = preferences.networkEgress && preferences.connectorDiscovery ? await connectorProviderTools() : [];
   const webTools = preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? WEB_TOOLS : [];
   const fileTools = HARNESS_TOOLS.filter((tool) => preferences.fileTools || !MUTATING_TOOLS.has(tool.name));
-  const availableTools = [...fileTools, ...(e2bEnabled ? [e2bSandboxTool()] : []), ...webTools, ...remoteTools];
+  const availableTools = [...fileTools, ...(codeSandboxEnabled ? [codeSandboxTool()] : []), ...webTools, ...remoteTools];
   const state = parseState(run.state);
   let steps = run.steps;
   let inputTokens = run.inputTokens;
@@ -189,7 +189,7 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
       if (state.sandboxId) {
         const sandboxId = state.sandboxId;
         delete state.sandboxId;
-        await killSandbox(sandboxId);
+        await releaseSandbox(sandboxId);
       }
       await db
         .update(runs)
@@ -209,7 +209,7 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
     for (const call of reply.calls) {
       const remoteInfo = call.name.startsWith("mcp_") ? await connectorToolInfo(call.name) : null;
       const remoteNeedsApproval = Boolean(remoteInfo && !remoteInfo.tool.readOnly);
-      const isSandboxCall = call.name === E2B_TOOL_NAME;
+      const isSandboxCall = call.name === CODESANDBOX_TOOL_NAME;
       const toolMessage = await addMessage({
         sessionId: session.id,
         runId,
@@ -220,8 +220,8 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
         status: "running",
       });
 
-      if (isSandboxCall && !e2bEnabled) {
-        const result = "The E2B sandbox tool is disabled. Enable it in Capabilities and set E2B_API_KEY on the backend.";
+      if (isSandboxCall && !codeSandboxEnabled) {
+        const result = "The CodeSandbox sandbox tool is disabled. Enable it in Capabilities and set CSB_API_KEY on the backend.";
         await db.update(messages).set({ status: "failed", toolOutput: result }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result, isError: true });
         continue;
@@ -387,7 +387,7 @@ export async function resolveRunActions(
     let isError = true;
     if (decision === "approved") {
       try {
-        output = action.toolName === E2B_TOOL_NAME
+        output = action.toolName === CODESANDBOX_TOOL_NAME
           ? await (async () => {
               const result = await runSandboxCommand(session.projectId, action.input.command, state.sandboxId);
               state.sandboxId = result.sandboxId;
