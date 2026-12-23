@@ -1,25 +1,18 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
-const serverUrl = process.env.CAPACITOR_SERVER_URL;
+// The embedded Kotlin server serves the bundled UI and API on loopback.
+// CAPACITOR_SERVER_URL can still override it for live-reload development.
+const serverUrl = process.env.CAPACITOR_SERVER_URL ?? "http://127.0.0.1:4317";
 
 const config: CapacitorConfig = {
   appId: "app.pocketharness.claude",
   appName: "Pocket Code",
   webDir: "out",
-  // No server URL by default: the production app loads bundled web assets
-  // (static export in `out/`) locally, like a real installed Android app.
-  // Set CAPACITOR_SERVER_URL only for live-reload development.
-  server: serverUrl
-    ? {
-        url: serverUrl,
-        cleartext: serverUrl.startsWith("http://"),
-        appStartPath: "/workspace/index.html",
-      }
-    : {
-        // Dotted path required: Capacitor's html5mode local server would
-        // otherwise serve the root landing document for "/workspace".
-        appStartPath: "/workspace/index.html",
-      },
+  server: {
+    url: serverUrl,
+    cleartext: serverUrl.startsWith("http://"),
+    appStartPath: "/workspace/",
+  },
   android: {
     allowMixedContent: false,
     backgroundColor: "#0b0c0e",

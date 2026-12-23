@@ -4,14 +4,12 @@ Pocket Harness includes a real Capacitor Android target in `android/`. The nativ
 
 ## Backend connection
 
-The production APK bundles the interface as a static export (`out/`), so API requests must go to a running Next.js backend:
+The production APK bundles the interface and runs a native Kotlin **Ktor** local server at `http://127.0.0.1:4317` with **Room/SQLite** storage. The server serves the static UI and local API from the same loopback origin, so no remote backend or server URL setup is required. Cleartext traffic is permitted only for `127.0.0.1` and `localhost` through `network_security_config.xml`.
 
-- **First launch:** enter the HTTPS backend URL (for example `https://pocket.example.com`). The app verifies `GET /api/health`, saves the URL in Capacitor Preferences, and then loads the workspace.
-- **Change later:** open **More → App → Pocket Code server**.
-- **Baked-in build URL:** set `NEXT_PUBLIC_API_BASE_URL=https://pocket.example.com` when building, or use the `api_base_url` / `NEXT_PUBLIC_API_BASE_URL` repository variable in the GitHub workflows.
-- **Cross-origin access:** the backend `src/proxy.ts` allows Capacitor origins (`https://localhost`, `http://localhost`, `capacitor://localhost`). Add comma-separated origins with `API_CORS_ORIGINS` if needed.
-
-The app only accepts HTTPS server URLs on Android; the release manifest blocks cleartext traffic.
+- **Local data:** providers, projects, files, sessions, runs, messages, approvals, preferences, and memories stay in on-device SQLite; provider API keys are encrypted with Android Keystore.
+- **Providers:** presets include Anthropic, OpenAI, Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, Together, Fireworks, Ollama, and LM Studio; remote model fetch and multi-model creation are supported.
+- **CodeSandbox:** the Next.js backend includes the approval-gated CodeSandbox sandbox tool (`CSB_API_KEY` required). The embedded Kotlin server currently keeps CodeSandbox disabled.
+- **Live reload:** set `CAPACITOR_SERVER_URL=https://your-host/workspace` before `npx cap sync android` to bypass the local server for development.
 
 ## Live reload on emulator
 

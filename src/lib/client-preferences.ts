@@ -2,7 +2,7 @@
 
 import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
-import { normalizeApiBase } from "./api-client";
+import { isLoopbackApiBase, normalizeApiBase } from "./api-client";
 
 const KEY = "pocket-harness-workspace-v1";
 const SERVER_KEY = "pocket-harness-server-url-v1";
@@ -43,7 +43,7 @@ export async function readServerUrl(): Promise<string | undefined> {
       : window.localStorage.getItem(SERVER_KEY);
     if (!raw) return undefined;
     const normalized = normalizeApiBase(raw) || undefined;
-    if (Capacitor.isNativePlatform() && normalized && !normalized.startsWith("https://")) return undefined;
+    if (Capacitor.isNativePlatform() && normalized && !normalized.startsWith("https://") && !isLoopbackApiBase(normalized)) return undefined;
     return normalized;
   } catch {
     return undefined;

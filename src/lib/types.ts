@@ -142,6 +142,9 @@ export type BootstrapDTO = {
   preferences: AppPreferences;
   memories: MemoryDTO[];
   connectors: ConnectorDTO[];
+  integrations: {
+    codeSandboxConfigured: boolean;
+  };
 };
 
 export type ProviderInput = {
