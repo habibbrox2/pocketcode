@@ -5,10 +5,11 @@ import {
   Activity, AppWindow, ArrowDownToLine, ArrowUpRight, AudioLines, BellRing, BookOpen,
   Bot, Brain, Check, ChevronRight, CircleAlert, Cloud, Code2, Copy, Database, FileCode2,
   Files, Globe2, KeyRound, Languages, LoaderCircle, LockKeyhole, MapPin, MemoryStick,
-  MessageSquare, Mic2, Network, Plus, Search, Settings2, Share2, ShieldCheck,
+  MessageSquare, Mic2, Network, Plus, Search, Server, Settings2, Share2, ShieldCheck,
   SlidersHorizontal, Smartphone, Sparkles, Trash2, Video, Wrench,
 } from "lucide-react";
 import type { AppPreferences } from "@/lib/app-preferences";
+import { apiFetch, getApiBase, parseApiResponse, readJsonBody } from "@/lib/api-client";
 import { Capacitor } from "@capacitor/core";
 import type { BootstrapDTO, MemoryDTO } from "@/lib/types";
 import { NativeCard, NativeEmpty, NativeRow, NativeSectionLabel, NativeSheet, ScreenHeader, type MobileScreen } from "./screen-ui";
@@ -21,6 +22,7 @@ export type ScreenProps = {
   onPreference: (values: Partial<AppPreferences>) => Promise<boolean>;
   onWorkspace: (workspace: BootstrapDTO) => void;
   onOpenProvider: () => void;
+  onChangeServer: () => void;
   notify: (message: string, error?: boolean) => void;
 };
 
@@ -65,6 +67,7 @@ export function AppScreen(props: ScreenProps) {
     <NativeSectionLabel>Security</NativeSectionLabel>
     <NativeCard><NativeRow icon={<LockKeyhole size={21} />} title="App lock" description={nativeAvailable ? "Require Android biometric or device credential authentication on launch and resume" : "Available in the Android shell. Browser preview cannot invoke device unlock."} toggle={{ checked: p.appLock, disabled: !nativeAvailable, onChange: (value) => props.onPreference({ appLock: value }) }} /></NativeCard>
     <NativeSectionLabel>Native integration</NativeSectionLabel>
+    <NativeCard><NativeRow icon={<Server size={21} />} title="Pocket Code server" description={getApiBase() || "Same origin as this page"} value="Change" onClick={props.onChangeServer} /></NativeCard>
     <NativeCard className="native-info-card"><Smartphone size={24} /><h3>One live workspace, two shells</h3><p>The Capacitor activity and installable PWA use the same provider connections, sessions, files, and settings. Hardware back closes sheets first, then screens and tabs.</p><a href="/ANDROID.md" target="_blank">Read Android setup <ArrowUpRight size={16} /></a></NativeCard>
   </div></>;
 }
@@ -130,36 +133,30 @@ export function PersonalizeScreen(props: ScreenProps) {
   </div></>;
 }
 
-async function parseResponse(response: Response) {
-  const result = await response.json() as { error?: string };
-  if (!response.ok) throw new Error(result.error ?? `Request failed (${response.status})`);
-  return result;
-}
-
 export function MemoryScreen(props: ScreenProps) {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<MemoryDTO | null>(null);
   const [busy, setBusy] = useState(false);
-  const updateList = async () => { const response = await fetch("/api/bootstrap"); const result = await parseResponse(response) as BootstrapDTO; props.onWorkspace(result); };
+  const updateList = async () => { const result = await parseApiResponse<BootstrapDTO>(await apiFetch("/api/bootstrap")); props.onWorkspace(result); };
   const save = async () => {
     if (!draft.trim()) return; setBusy(true);
     try {
-      await parseResponse(await fetch("/api/memories", { method: editing ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: editing?.id, content: draft }) }));
+      await parseApiResponse(await apiFetch("/api/memories", { method: editing ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: editing?.id, content: draft }) }));
       await updateList(); setAdding(false); setEditing(null); setDraft(""); props.notify(editing ? "Memory updated" : "Memory saved");
     } catch (error) { props.notify(error instanceof Error ? error.message : "Could not save memory", true); }
     finally { setBusy(false); }
   };
   const remove = async (memory: MemoryDTO) => {
     if (!window.confirm("Delete this saved memory?")) return; setBusy(true);
-    try { await parseResponse(await fetch(`/api/memories?id=${memory.id}`, { method: "DELETE" })); await updateList(); props.notify("Memory deleted"); }
+    try { await parseApiResponse(await apiFetch(`/api/memories?id=${memory.id}`, { method: "DELETE" })); await updateList(); props.notify("Memory deleted"); }
     catch (error) { props.notify(error instanceof Error ? error.message : "Delete failed", true); }
     finally { setBusy(false); }
   };
   const generate = async () => {
     const session = props.data.activeSession; if (!session) return; setBusy(true);
     try {
-      const result = await parseResponse(await fetch("/api/memories/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session.id }) })) as { saved: number };
+      const result = await parseApiResponse<{ saved: number }>(await apiFetch("/api/memories/generate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session.id }) }));
       await updateList(); props.notify(result.saved ? `${result.saved} durable memories generated and saved` : "The model found no durable facts to save");
     } catch (error) { props.notify(error instanceof Error ? error.message : "Memory generation failed", true); }
     finally { setBusy(false); }
@@ -178,7 +175,7 @@ export function PrivacyScreen(props: ScreenProps) {
   const [busy, setBusy] = useState(false);
   const clear = async () => {
     setBusy(true);
-    try { const result = await parseResponse(await fetch("/api/sessions/clear", { method: "DELETE" })) as { workspace: BootstrapDTO }; props.onWorkspace(result.workspace); setConfirming(false); setPhrase(""); props.notify("Stored sessions and run journals deleted"); }
+    try { const result = await parseApiResponse<{ workspace: BootstrapDTO }>(await apiFetch("/api/sessions/clear", { method: "DELETE" })); props.onWorkspace(result.workspace); setConfirming(false); setPhrase(""); props.notify("Stored sessions and run journals deleted"); }
     catch (error) { props.notify(error instanceof Error ? error.message : "Could not delete sessions", true); }
     finally { setBusy(false); }
   };
@@ -202,8 +199,13 @@ export function SharingScreen(props: ScreenProps) {
   const share = async (format: "json" | "markdown") => {
     if (!session) return; setBusy(true);
     try {
-      const response = await fetch(`/api/export?sessionId=${session.id}&format=${format}`);
-      if (!response.ok) throw new Error("Export failed");
+      const response = await apiFetch(`/api/export?sessionId=${session.id}&format=${format}`);
+      const expectedType = format === "json" ? "application/json" : "text/markdown";
+      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+      if (!response.ok || !contentType.startsWith(expectedType)) {
+        const failure = await readJsonBody<{ error?: string }>(response).catch(() => null);
+        throw new Error(failure?.error ?? "Export failed: the server did not return the expected file. Check the server URL.");
+      }
       const blob = await response.blob();
       const file = new File([blob], `${session.title.replace(/[^a-z0-9]+/gi, "-")}.${format === "json" ? "json" : "md"}`, { type: blob.type });
       if (navigator.share && navigator.canShare?.({ files: [file] })) await navigator.share({ title: session.title, text: "Pocket Harness session export", files: [file] });
@@ -252,5 +254,5 @@ export function LicensesScreen({ onBack }: Pick<ScreenProps, "onBack">) {
 }
 
 export function AboutScreen({ onBack }: Pick<ScreenProps, "onBack">) {
-  return <><ScreenHeader title="About and boundaries" onBack={onBack} /><div className="native-screen-scroll"><NativeCard className="native-info-card"><Code2 size={26} /><h3>Pocket Harness 1.0</h3><p>An unofficial, provider-agnostic Android coding client. It is not distributed or endorsed by Anthropic.</p></NativeCard><NativeSectionLabel>What executes here</NativeSectionLabel><NativeCard><NativeRow title="Virtual project files" description="Real PostgreSQL records with exact patches, revision-safe editor saves, and diffs" /><NativeRow title="Static checks" description="JSON parsing, merge markers, whitespace, long lines, and final newlines" /><NativeRow title="Provider and MCP calls" description="Actual server-side HTTP requests with persisted responses and errors" /></NativeCard><NativeSectionLabel>What requires external tooling</NativeSectionLabel><NativeCard><NativeRow title="Shell, Git, packages, and compilation" description="Not exposed by this harness" /><NativeRow title="Android builds and emulator tests" description="Run the included Gradle project in Android Studio or CI" /><NativeRow title="Third-party OAuth" description="Use a trusted MCP bridge or the provider’s official integration flow" /></NativeCard><NativeCard className="native-info-card"><Smartphone size={23} /><h3>Build the native shell</h3><pre>CAPACITOR_SERVER_URL=https://your-host/workspace npx cap sync android{`\n`}npx cap open android</pre><a href="/ANDROID.md" target="_blank">Open complete Android instructions <ArrowUpRight size={15} /></a></NativeCard></div></>;
+  return <><ScreenHeader title="About and boundaries" onBack={onBack} /><div className="native-screen-scroll"><NativeCard className="native-info-card"><Code2 size={26} /><h3>Pocket Harness 1.0</h3><p>An unofficial, provider-agnostic Android coding client. It is not distributed or endorsed by Anthropic.</p></NativeCard><NativeSectionLabel>What executes here</NativeSectionLabel><NativeCard><NativeRow title="Virtual project files" description="Real PostgreSQL records with exact patches, revision-safe editor saves, and diffs" /><NativeRow title="Static checks" description="JSON parsing, merge markers, whitespace, long lines, and final newlines" /><NativeRow title="Provider and MCP calls" description="Actual server-side HTTP requests with persisted responses and errors" /></NativeCard><NativeSectionLabel>What requires external tooling</NativeSectionLabel><NativeCard><NativeRow title="Shell, Git, packages, and compilation" description="Not exposed by this harness" /><NativeRow title="Android builds and emulator tests" description="Run the included Gradle project in Android Studio or CI" /><NativeRow title="Third-party OAuth" description="Use a trusted MCP bridge or the provider’s official integration flow" /></NativeCard><NativeCard className="native-info-card"><Smartphone size={23} /><h3>Build the native shell</h3><pre>NEXT_PUBLIC_API_BASE_URL=https://your-host{`\n`}npm run build:static{`\n`}npx cap sync android</pre><a href="/ANDROID.md" target="_blank">Open complete Android instructions <ArrowUpRight size={15} /></a></NativeCard></div></>;
 }

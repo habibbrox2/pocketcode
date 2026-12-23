@@ -7,6 +7,10 @@ on:
         description: 'Tag name (e.g. v1.0.0)'
         required: false
         default: ''
+      api_base_url:
+        description: 'Pocket Code backend URL baked into the APK (optional; defaults to repository variable NEXT_PUBLIC_API_BASE_URL)'
+        required: false
+        default: ''
 
 jobs:
   build-debug-apk:
@@ -35,11 +39,15 @@ jobs:
 
       - name: 🌐 Build static web bundle
         shell: bash
+        env:
+          NEXT_PUBLIC_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.NEXT_PUBLIC_API_BASE_URL }}
         run: |
           export NEXT_STATIC_EXPORT=1
           if [ -d src/app/api ]; then mv src/app/api "$RUNNER_TEMP/api-backup"; fi
+          if [ -f src/proxy.ts ]; then mv src/proxy.ts "$RUNNER_TEMP/proxy-backup"; fi
           npm run build
           if [ -d "$RUNNER_TEMP/api-backup" ]; then rm -rf src/app/api; mv "$RUNNER_TEMP/api-backup" src/app/api; fi
+          if [ -f "$RUNNER_TEMP/proxy-backup" ]; then mv "$RUNNER_TEMP/proxy-backup" src/proxy.ts; fi
           test -f out/index.html
 
       - name: 📱 Sync Capacitor Android

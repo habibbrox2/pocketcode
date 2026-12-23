@@ -15,6 +15,7 @@ import {
   Smartphone,
 } from "lucide-react";
 import type { ProviderDTO, SessionDTO } from "@/lib/types";
+import { apiUrl } from "@/lib/api-client";
 
 export function SettingsPanel({
   providers,
@@ -57,9 +58,9 @@ export function SettingsPanel({
       <section className="settings-section export-section">
         <div className="settings-title"><span>TAKE YOUR WORK</span></div>
         <p>Export the real transcript, tool payloads, run journal, and current project files.</p>
-        <div><a className="button button-ghost small" href={`/api/export?sessionId=${session.id}&format=markdown`}><ArrowDownToLine size={14} /> Markdown</a><a className="button button-ghost small" href={`/api/export?sessionId=${session.id}&format=json`}><ArrowDownToLine size={14} /> JSON</a></div>
+        <div><a className="button button-ghost small" href={apiUrl(`/api/export?sessionId=${session.id}&format=markdown`)}><ArrowDownToLine size={14} /> Markdown</a><a className="button button-ghost small" href={apiUrl(`/api/export?sessionId=${session.id}&format=json`)}><ArrowDownToLine size={14} /> JSON</a></div>
       </section>
-      <details className="native-details"><summary><Smartphone size={15} /><span>Android shell</span><ChevronDown size={14} /></summary><div><p>The Capacitor project is included. Set <code>CAPACITOR_SERVER_URL</code> to your HTTPS deployment before syncing.</p><pre>npx cap sync android{`\n`}npx cap open android</pre><small>Build and device-test in Android Studio. No APK or emulator result is claimed by this web workspace.</small></div></details>
+      <details className="native-details"><summary><Smartphone size={15} /><span>Android shell</span><ChevronDown size={14} /></summary><div><p>The app ships the interface locally. Set your Pocket Code server URL in <strong>More → App</strong>, or build with <code>NEXT_PUBLIC_API_BASE_URL</code> set.</p><pre>npx cap sync android{`\n`}npx cap open android</pre><small>Build and device-test in Android Studio. No APK or emulator result is claimed by this web workspace.</small></div></details>
       <div className="settings-security"><LockKeyhole size={15} /><span>Credentials are encrypted server-side. Tool writes require your approval.</span></div>
       {session.status !== "idle" && <div className="settings-locked"><CircleAlert size={14} /> Settings unlock when the current run is resolved.</div>}
     </div>

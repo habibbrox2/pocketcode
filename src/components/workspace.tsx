@@ -26,12 +26,14 @@ import {
   X,
 } from "lucide-react";
 import type { AttachmentDTO, BootstrapDTO, FileDTO, MessageDTO, ProviderDTO } from "@/lib/types";
-import { readWorkspacePreferences, writeWorkspacePreferences } from "@/lib/client-preferences";
+import { apiFetch, getApiBase, parseApiResponse, setApiBase } from "@/lib/api-client";
+import { readServerUrl, readWorkspacePreferences, writeWorkspacePreferences } from "@/lib/client-preferences";
 import { ChatView } from "./chat-view";
 import { FilesView } from "./files-view";
 import { nativeImpact } from "./native-runtime";
 import { ProviderModal } from "./provider-modal";
 import { RunsView } from "./runs-view";
+import { ServerSetup } from "./server-setup";
 import { SettingsPanel } from "./settings-panel";
 import { MobileScreenHost } from "./mobile-screen-host";
 import type { MobileScreen } from "./screen-ui";
@@ -41,10 +43,7 @@ import { NativeAppLock } from "@/lib/native-app-lock";
 type Tab = "chat" | "files" | "runs" | "settings";
 
 async function requestJSON(url: string, init?: RequestInit) {
-  const response = await fetch(url, init);
-  const data = await response.json() as { error?: string };
-  if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status})`);
-  return data;
+  return parseApiResponse(await apiFetch(url, init));
 }
 
 export function Workspace() {
@@ -54,6 +53,8 @@ export function Workspace() {
   const [busy, setBusy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [fatalError, setFatalError] = useState("");
+  const [serverSetupRequired, setServerSetupRequired] = useState(false);
+  const [serverSetupOpen, setServerSetupOpen] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ProviderDTO | null>(null);
   const [sessionsOpen, setSessionsOpen] = useState(false);
@@ -100,10 +101,18 @@ export function Workspace() {
 
   useEffect(() => {
     let cancelled = false;
-    readWorkspacePreferences().then((preferences) => {
+    Promise.all([readWorkspacePreferences(), readServerUrl()]).then(([preferences, storedServer]) => {
       if (cancelled) return;
+      if (storedServer) setApiBase(storedServer);
       if (preferences.tab) { hasStoredTab.current = true; setTab(preferences.tab); }
       if (preferences.selectedPath) setSelectedPath(preferences.selectedPath);
+      const nativePlatform = Capacitor.isNativePlatform();
+      if (nativePlatform && getApiBase() && !getApiBase().startsWith("https://")) setApiBase("");
+      if (nativePlatform && !getApiBase()) {
+        setServerSetupRequired(true);
+        setInitialLoading(false);
+        return;
+      }
       load(preferences.sessionId);
     });
     return () => { cancelled = true; };
@@ -299,8 +308,19 @@ export function Workspace() {
     setData((current) => current ? { ...current, projects: current.projects.map((item) => ({ ...item, files: item.files.map((candidate) => candidate.id === file.id ? file : candidate) })) } : current);
   };
 
+  const serverConnected = () => {
+    setServerSetupOpen(false);
+    setServerSetupRequired(false);
+    setData(null);
+    setFatalError("");
+    setInitialLoading(true);
+    void load();
+  };
+
+  if (serverSetupRequired) return <ServerSetup title="Connect to your Pocket Code server" canCancel={false} onCancel={() => undefined} onConnected={serverConnected} />;
+  if (serverSetupOpen) return <ServerSetup title="Change Pocket Code server" currentUrl={getApiBase()} canCancel={Boolean(data)} onCancel={() => setServerSetupOpen(false)} onConnected={serverConnected} />;
   if (initialLoading && !data) return <div className="workspace-loading"><div className="loading-brand"><span className="brand-mark">P<span /></span><strong>POCKET HARNESS</strong></div><div className="loading-line"><span /></div><p>Opening persistent workspace…</p></div>;
-  if (fatalError && !data) return <div className="workspace-fatal"><CircleAlert size={30} /><h1>Workspace unavailable</h1><p>{fatalError}</p><button className="button button-primary" onClick={() => load()}><RefreshCw size={16} /> Retry connection</button><Link href="/">Return to overview</Link></div>;
+  if (fatalError && !data) return <div className="workspace-fatal"><CircleAlert size={30} /><h1>Workspace unavailable</h1><p>{fatalError}</p>{getApiBase() && <small>Server: {getApiBase()}</small>}<button className="button button-primary" onClick={() => load()}><RefreshCw size={16} /> Retry connection</button><button className="button button-ghost" onClick={() => setServerSetupOpen(true)}><Settings2 size={16} /> Change server URL</button><Link href="/">Return to overview</Link></div>;
   if (!data || !session || !project) return null;
 
   const sessionList = <div className="session-list">{data.sessions.map((item) => <div key={item.id} className={`session-item ${item.id === session.id ? "active" : ""}`}><button onClick={() => { load(item.id); setSessionsOpen(false); setTab("chat"); }}><span className="session-icon"><MessageSquare size={14} /></span><span><strong>{item.title}</strong><small>{item.model || "No provider"} · {new Date(item.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</small></span>{item.status !== "idle" ? <LoaderCircle className="spin" size={13} /> : item.id === session.id ? <ChevronRight size={14} /> : null}</button>{item.id === session.id && data.sessions.length > 1 && <button className="session-delete" onClick={() => removeSession(item.id)} aria-label="Delete session"><Trash2 size={12} /></button>}</div>)}</div>;
@@ -333,7 +353,7 @@ export function Workspace() {
       </div>
       <nav className="mobile-bottom-nav">{(["chat", "projects", "files", "runs", "more"] as const).map((item) => <button key={item} className={(item === tab || (item === "projects" && activeScreen === "projects") || (item === "more" && activeScreen && activeScreen !== "projects")) ? "active" : ""} onClick={() => item === "projects" || item === "more" ? openScreen(item, true) : changeTab(item)}>{item === "chat" ? <MessageSquare size={19} /> : item === "projects" ? <FolderGit2 size={19} /> : item === "files" ? <Files size={19} /> : item === "runs" ? <Activity size={19} /> : <Menu size={19} />}<span>{item === "files" ? "Code" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i /> : null}</button>)}</nav>
       <div className={`session-drawer-layer ${sessionsOpen ? "is-open" : ""}`} aria-hidden={!sessionsOpen}><button className="modal-scrim" onClick={() => setSessionsOpen(false)} /><aside className="session-drawer"><header><div><span className="eyebrow">{project.name}</span><h2>Your sessions</h2></div><button className="icon-button" onClick={() => setSessionsOpen(false)}><X size={18} /></button></header>{sessionList}<button className="button button-primary full-button" onClick={newSession}><Plus size={16} /> New session</button></aside></div>
-      {activeScreen && <MobileScreenHost screen={activeScreen} data={data} onBack={closeScreen} onNavigate={openScreen} onPreference={updatePreferences} onWorkspace={(workspace) => { applyWorkspace(workspace); if (activeScreen === "projects" && workspace.activeSession?.projectId !== session.projectId) { setScreenStack([]); setTab("chat"); } }} onOpenProvider={openAddProvider} notify={notify} />}
+      {activeScreen && <MobileScreenHost screen={activeScreen} data={data} onBack={closeScreen} onNavigate={openScreen} onPreference={updatePreferences} onWorkspace={(workspace) => { applyWorkspace(workspace); if (activeScreen === "projects" && workspace.activeSession?.projectId !== session.projectId) { setScreenStack([]); setTab("chat"); } }} onOpenProvider={openAddProvider} onChangeServer={() => setServerSetupOpen(true)} notify={notify} />}
       <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
       {locked && <div className="native-lock-screen"><span className="brand-mark">P<span /></span><LockKeyhole size={32} /><h2>Workspace locked</h2><p>Authenticate with your Android biometric or device credential to continue.</p><button className="button button-primary" onClick={unlock} disabled={lockBusy}>{lockBusy ? <LoaderCircle className="spin" size={17} /> : <LockKeyhole size={17} />} Unlock Pocket Harness</button></div>}
       <div className={`app-toast ${toast ? "show" : ""} ${toast?.error ? "error" : ""}`} role="status">{toast?.error ? <CircleAlert size={17} /> : <Check size={17} />}<span>{toast?.message}</span><button onClick={() => setToast(null)}><X size={14} /></button></div>
