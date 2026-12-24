@@ -11,6 +11,7 @@ import {
 import type { AppPreferences } from "@/lib/app-preferences";
 import { apiFetch, getApiBase, parseApiResponse, readJsonBody } from "@/lib/api-client";
 import { Capacitor } from "@capacitor/core";
+import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
 import type { BootstrapDTO, MemoryDTO } from "@/lib/types";
 import { NativeCard, NativeEmpty, NativeRow, NativeSectionLabel, NativeSheet, ScreenHeader, type MobileScreen } from "./screen-ui";
 import { VideoRecorder } from "./video-recorder";
@@ -98,18 +99,25 @@ const voicePresets = [
 export function VoiceScreen(props: ScreenProps) {
   const p = props.data.preferences;
   const [speaking, setSpeaking] = useState(false);
-  const preview = () => {
-    if (!("speechSynthesis" in window)) { props.notify("Speech synthesis is unavailable in this browser or WebView.", true); return; }
-    window.speechSynthesis.cancel();
+  const preview = async () => {
+    if (speaking) { await stopDeviceSpeech(); setSpeaking(false); return; }
+    if (!isDeviceSpeechAvailable()) { props.notify("Speech synthesis is unavailable in this browser or WebView.", true); return; }
     const preset = voicePresets.find((item) => item.id === p.voicePreset) ?? voicePresets[0];
-    const utterance = new SpeechSynthesisUtterance("Your harness is ready. Every change still waits for your approval.");
-    utterance.lang = p.voiceLanguage;
-    utterance.pitch = preset.pitch;
-    utterance.rate = preset.rate * p.speechRate;
-    utterance.onend = () => setSpeaking(false); utterance.onerror = () => setSpeaking(false);
-    setSpeaking(true); window.speechSynthesis.speak(utterance);
+    setSpeaking(true);
+    try {
+      await speakDeviceText({
+        text: "Your harness is ready. Every change still waits for your approval.",
+        language: p.voiceLanguage,
+        pitch: preset.pitch,
+        rate: preset.rate * p.speechRate,
+      });
+    } catch (error) {
+      props.notify(error instanceof Error ? error.message : "Speech synthesis failed.", true);
+    } finally {
+      setSpeaking(false);
+    }
   };
-  useEffect(() => () => window.speechSynthesis?.cancel(), []);
+  useEffect(() => () => { void stopDeviceSpeech(); }, []);
   return <><ScreenHeader title="Voice and dictation" onBack={props.onBack} /><div className="native-screen-scroll">
     <NativeSectionLabel>Voice mode</NativeSectionLabel><div className="voice-preset-rail">{voicePresets.map((preset) => <button key={preset.id} className={p.voicePreset === preset.id ? "selected" : ""} onClick={() => props.onPreference({ voicePreset: preset.id })}><span>{preset.name}</span><small>{preset.description}</small></button>)}</div><div className="voice-dots">{voicePresets.map((preset) => <i key={preset.id} className={p.voicePreset === preset.id ? "active" : ""} />)}</div>
     <button className="native-black-button" onClick={preview}>{speaking ? <LoaderCircle className="spin" size={18} /> : <AudioLines size={18} />} Preview installed device voice</button>

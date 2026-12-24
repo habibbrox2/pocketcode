@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { ArrowLeft, ChevronRight, X } from "lucide-react";
 
 export type MobileScreen =
-  | "more" | "projects" | "connectors" | "connectorBrowse" | "capabilities"
+  | "dashboard" | "more" | "projects" | "connectors" | "connectorBrowse" | "capabilities"
   | "voice" | "app" | "personalize" | "memory" | "privacy" | "sharing"
   | "licenses" | "about";
 

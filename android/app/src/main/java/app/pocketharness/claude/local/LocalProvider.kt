@@ -116,6 +116,35 @@ object LocalProviderClient {
         }
     }
 
+    private fun rejectsTemperature(message: String): Boolean {
+        val mentionsTemperature = message.contains("temperature", ignoreCase = true)
+        val isBadRequest = Regex("(^|\\s)400(\\s|:|$)").containsMatchIn(message)
+        val rejectsValue = listOf("unsupported", "must be", "not supported", "invalid", "only")
+            .any { message.contains(it, ignoreCase = true) }
+        return isBadRequest && mentionsTemperature && rejectsValue
+    }
+
+    private fun post(connection: LocalProviderConnection, body: JsonObject): String {
+        val request = Request.Builder()
+            .url(endpointFor(connection))
+            .post(body.toString().toRequestBody(jsonMedia))
+            .apply { headers(connection).forEach { (key, value) -> header(key, value) } }
+            .build()
+        return execute(request, connection.apiKey)
+    }
+
+    private fun postWithTemperatureFallback(
+        connection: LocalProviderConnection,
+        buildBody: (Boolean) -> JsonObject,
+    ): String {
+        return try {
+            post(connection, buildBody(true))
+        } catch (error: IllegalStateException) {
+            if (!rejectsTemperature(error.message.orEmpty())) throw error
+            post(connection, buildBody(false))
+        }
+    }
+
     fun callProvider(
         connection: LocalProviderConnection,
         system: String,
@@ -124,34 +153,32 @@ object LocalProviderClient {
         maxTokens: Int = connection.maxTokens,
         temperature: Double = connection.temperature,
     ): LocalProviderReply {
-        val common = buildJsonObject {
-            put("model", connection.model)
-            put("max_tokens", maxTokens)
-            put("temperature", temperature)
+        val common: (Boolean) -> JsonObject = { includeTemperature ->
+            buildJsonObject {
+                put("model", connection.model)
+                put("max_tokens", maxTokens)
+                if (includeTemperature) put("temperature", temperature)
+            }
         }
         if (connection.protocol == "anthropic") {
-            val body = JsonObject(common.toMutableMap().apply {
-                put("system", JsonPrimitive(system))
-                put("messages", messages)
-                if (tools.isNotEmpty()) {
-                    put("tools", buildJsonArray {
-                        tools.forEach { tool ->
-                            add(buildJsonObject {
-                                put("name", tool.name)
-                                put("description", tool.description)
-                                put("input_schema", tool.inputSchema)
-                            })
-                        }
-                    })
-                }
-            })
-            val headers = headers(connection).toMutableMap().also { it["content-type"] = "application/json" }
-            val request = Request.Builder()
-                .url(endpointFor(connection))
-                .post(body.toString().toRequestBody(jsonMedia))
-                .apply { headers.forEach { (key, value) -> header(key, value) } }
-                .build()
-            val data = parseJsonObject(execute(request, connection.apiKey))
+            val body = postWithTemperatureFallback(connection) { includeTemperature ->
+                JsonObject(common(includeTemperature).toMutableMap().apply {
+                    put("system", JsonPrimitive(system))
+                    put("messages", messages)
+                    if (tools.isNotEmpty()) {
+                        put("tools", buildJsonArray {
+                            tools.forEach { tool ->
+                                add(buildJsonObject {
+                                    put("name", tool.name)
+                                    put("description", tool.description)
+                                    put("input_schema", tool.inputSchema)
+                                })
+                            }
+                        })
+                    }
+                })
+            }
+            val data = parseJsonObject(body)
             val blocks = data.arr("content") ?: buildJsonArray { }
             val textParts = mutableListOf<String>()
             val calls = mutableListOf<LocalToolCall>()
@@ -183,30 +210,27 @@ object LocalProviderClient {
             add(buildJsonObject { put("role", "system"); put("content", system) })
             messages.forEach { add(it) }
         }
-        val body = JsonObject(common.toMutableMap().apply {
-            put("messages", allMessages)
-            if (tools.isNotEmpty()) {
-                put("tools", buildJsonArray {
-                    tools.forEach { tool ->
-                        add(buildJsonObject {
-                            put("type", "function")
-                            put("function", buildJsonObject {
-                                put("name", tool.name)
-                                put("description", tool.description)
-                                put("parameters", tool.inputSchema)
+        val body = postWithTemperatureFallback(connection) { includeTemperature ->
+            JsonObject(common(includeTemperature).toMutableMap().apply {
+                put("messages", allMessages)
+                if (tools.isNotEmpty()) {
+                    put("tools", buildJsonArray {
+                        tools.forEach { tool ->
+                            add(buildJsonObject {
+                                put("type", "function")
+                                put("function", buildJsonObject {
+                                    put("name", tool.name)
+                                    put("description", tool.description)
+                                    put("parameters", tool.inputSchema)
+                                })
                             })
-                        })
-                    }
-                })
-                put("tool_choice", JsonPrimitive("auto"))
-            }
-        })
-        val request = Request.Builder()
-            .url(endpointFor(connection))
-            .post(body.toString().toRequestBody(jsonMedia))
-            .apply { headers(connection).forEach { (key, value) -> header(key, value) } }
-            .build()
-        val data = parseJsonObject(execute(request, connection.apiKey))
+                        }
+                    })
+                    put("tool_choice", JsonPrimitive("auto"))
+                }
+            })
+        }
+        val data = parseJsonObject(body)
         val message = data.arr("choices")?.firstOrNull()?.jsonObject?.obj("message")
             ?: throw IllegalStateException("Provider returned no assistant message.")
         val rawCalls = message.arr("tool_calls") ?: buildJsonArray { }

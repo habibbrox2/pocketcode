@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { BootstrapDTO, FileDTO, ProjectDTO } from "@/lib/types";
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
+import { highlightCode } from "@/lib/syntax-highlight";
 
 function languageFor(path: string) {
   const extension = path.split(".").pop()?.toLowerCase();
@@ -108,6 +109,7 @@ export function FilesView({
           <div className="editor-path"><span>{project.rootPath}</span><span>/</span><strong>{selected.path}</strong>{dirty && <button onClick={() => setDraft(selected.content)}><RotateCcw size={12} /> Revert</button>}</div>
           <div className="code-editor">
             <pre ref={gutter} className="line-gutter" aria-hidden="true">{draft.split("\n").map((_, index) => `${index + 1}\n`).join("")}</pre>
+            <pre className="code-highlight" aria-hidden="true" dangerouslySetInnerHTML={{ __html: highlightCode(draft, languageFor(selected.path)) + "\n" }} />
             <textarea aria-label={`Editing ${selected.path}`} value={draft} onChange={(event) => setDraft(event.target.value)} onScroll={(event) => { if (gutter.current) gutter.current.scrollTop = event.currentTarget.scrollTop; }} onKeyDown={(event) => {
               if ((event.ctrlKey || event.metaKey) && event.key === "s") { event.preventDefault(); save(); }
               if (event.key === "Tab") {

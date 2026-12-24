@@ -26,6 +26,7 @@ import {
   Paperclip,
   Play,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
   Square,
@@ -38,6 +39,7 @@ import type { AttachmentDTO, MessageDTO, ProjectDTO, ProviderDTO, SessionDTO, To
 import type { AppPreferences } from "@/lib/app-preferences";
 import type { MobileScreen } from "./screen-ui";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
+import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
 import { VideoRecorder } from "./video-recorder";
 
 const suggestions = [
@@ -191,9 +193,6 @@ export function ChatView({
   const [projectPicker, setProjectPicker] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [speaking, setSpeaking] = useState(false);
-  const [model, setModel] = useState<string>("");
-  const [models, setModels] = useState<string[]>([]);
-  const [isModelPickerOpen, setModelPickerOpen] = useState<boolean>(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const textInput = useRef<HTMLInputElement>(null);
@@ -227,16 +226,26 @@ export function ChatView({
     });
   };
 
-  const speakLatest = () => {
-    if (!("speechSynthesis" in window)) { notify("Speech synthesis is unavailable on this device.", true); return; }
-    if (speaking) { window.speechSynthesis.cancel(); setSpeaking(false); return; }
+  const speakLatest = async () => {
+    if (speaking) { await stopDeviceSpeech(); setSpeaking(false); return; }
+    if (!isDeviceSpeechAvailable()) { notify("Speech synthesis is unavailable on this device.", true); return; }
     const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
     if (!latest) { notify("There is no assistant response to read yet."); return; }
-    const utterance = new SpeechSynthesisUtterance(latest.content.replace(/```[\s\S]*?```/g, " Code block omitted from speech. ").slice(0, 8000));
+    const text = latest.content.replace(/```[\s\S]*?```/g, " Code block omitted from speech. ").slice(0, 8000);
     const preset = { rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset];
-    utterance.lang = preferences.voiceLanguage; utterance.pitch = preset[0]; utterance.rate = preset[1] * preferences.speechRate;
-    utterance.onend = () => setSpeaking(false); utterance.onerror = () => setSpeaking(false);
-    setSpeaking(true); window.speechSynthesis.speak(utterance);
+    setSpeaking(true);
+    try {
+      await speakDeviceText({
+        text,
+        language: preferences.voiceLanguage,
+        pitch: preset[0],
+        rate: preset[1] * preferences.speechRate,
+      });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Speech synthesis failed.", true);
+    } finally {
+      setSpeaking(false);
+    }
   };
 
   const imageSelected = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -311,26 +320,44 @@ export function ChatView({
           </div>
         </div> : <div className="message-list">
           <div className="conversation-start"><span />SESSION START · {new Date(session.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}<span /></div>
-          {messages.map((message) => message.role === "tool" ? <ToolMessage key={message.id} message={message} /> : <article key={message.id} className={`chat-message ${message.role}`}>
-            <div className="message-avatar">{message.role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
-            <div className="message-body"><div className="message-meta"><strong>{message.role === "user" ? "You" : "Claude"}</strong><time>{new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{message.attachments?.length ? <div className="message-attachments">{message.attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={message.content} visualizations={preferences.inlineVisualizations} /></div></div>
-          </article>)}
+          {(() => {
+  const groups: Array<{ kind: "tool" | "msg"; items: MessageDTO[] }> = [];
+  for (const m of messages) {
+    if (m.role === "tool") {
+      const last = groups[groups.length - 1];
+      if (last && last.kind === "tool") last.items.push(m);
+      else groups.push({ kind: "tool", items: [m] });
+    } else {
+      groups.push({ kind: "msg", items: [m] });
+    }
+  }
+  return groups.map((group, gi) => group.kind === "tool" ? (
+    <details key={`tool-group-${gi}`} className="tool-timeline" open>
+      <summary><Wrench size={14} /> Tool execution timeline · {group.items.length} step{group.items.length === 1 ? "" : "s"}</summary>
+      <div className="tool-timeline-items">{group.items.map((m) => <ToolMessage key={m.id} message={m} />)}</div>
+    </details>
+  ) : (
+    <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`}>
+      <div className="message-avatar">{group.items[0].role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
+      <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : "Claude"}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div></div>
+    </article>
+  ));
+})()}
           {busy && <div className="agent-working"><span className="working-mark"><LoaderCircle className="spin" size={17} /></span><div><strong>Harness is working</strong><p>Waiting on the model or executing a read-only tool. New tool evidence appears as it is committed.</p></div></div>}
-          {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p></div></div>}
+          {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p><button className="button button-ghost small" onClick={() => { const lastUser = [...messages].reverse().find((m) => m.role === "user"); if (lastUser) onSend(lastUser.content, []); }}><RotateCcw size={14} /> Retry</button></div></div>}
         </div>}
       </div>
       {pending.length ? <ApprovalDock actions={pending} busy={busy} onResolve={onResolve} preferences={preferences} notify={notify} /> : <div className="composer-wrap">
         <div className={`composer ${busy ? "is-busy" : ""}`}>
           {attachmentMenu && <div className="attachment-menu"><button onClick={() => textInput.current?.click()}><FileUp size={17} /><span>Upload text</span></button><button onClick={() => photoInput.current?.click()}><ImagePlus size={17} /><span>Photos</span></button><button onClick={() => cameraInput.current?.click()}><Camera size={17} /><span>Camera</span></button><button onClick={() => setProjectPicker((value) => !value)}><Files size={17} /><span>Project file</span></button><button onClick={() => { setRecorderOpen(true); setAttachmentMenu(false); }}><Video size={17} /><span>Record video</span></button><button onClick={() => { onOpenScreen("connectors"); setAttachmentMenu(false); }}><Network size={17} /><span>Connectors</span></button><button onClick={() => onPreference({ webSearch: !preferences.webSearch })}><Globe2 size={17} /><span>Web search {preferences.webSearch ? "on" : "off"}</span></button><button onClick={() => onOpenScreen("memory")}><Bot size={17} /><span>Memory</span></button></div>}
           {projectPicker && <div className="attachment-project-picker">{project.files.map((file) => <button key={file.id} onClick={() => insertProjectFile(file.path)}><FileCode2 size={13} />{file.path}<Plus size={12} /></button>)}</div>}
-          {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}</div>}
+          {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}{attachments.length > 1 && <button className="clear-attachments" onClick={() => setAttachments([])} aria-label="Clear all attachments">Clear all</button>}</div>}
           {speech.listening && <div className="dictation-status"><span className="dictation-pulse"><Mic2 size={14} /></span><span>Listening… speak naturally{preferences.liveTranscript ? "; interim words appear above" : ""}</span><button onClick={speech.stop}><Square size={12} /> Stop</button></div>}
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />
           <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
           }} placeholder={provider ? "Give Claude a grounded coding task…" : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
-          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className="button button-ghost small" onClick={() => setModelPickerOpen((v) => !v)} aria-label="Change model">{provider && provider.model ? `<Bot size={14} /> Change` : ""}</button></div><span className="composer-provider"><span className="provider-mini-dot" />{provider ? `${provider.name} · ${provider.model}` : "No provider"}</span><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span><button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button></div>
-          {isModelPickerOpen && provider && models.length > 0 ? <div className="model-picker-overlay"><div className="model-picker-container"><button className="model-picker-close" onClick={() => setModelPickerOpen(false)}>&times;</button><h3>Select Model</h3><ul>{models.map((m) => <li key={m} onClick={() => { setModel(m); setModelPickerOpen(false); }} className={model === m ? "model-picker-item selected" : "model-picker-item"}>{m}</li>)}{models.length === 0 && <li>No models fetched</li>}</ul></div></div> : ""}
+          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button>{provider?.model && <button className="button button-ghost small change-model-button" onClick={onOpenProvider} aria-label="Change model"><Bot size={14} /> Change</button>}</div><span className="composer-provider"><span className="provider-mini-dot" />{provider ? `${provider.name} · ${provider.model}` : "No provider"}</span><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await fetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) }); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
         </div>
         <p className="composer-disclaimer">Mutations always require approval. Images are resized locally and sent only to your selected provider.</p>
       </div>}
