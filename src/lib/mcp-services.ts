@@ -6,7 +6,8 @@
  */
 
 import { apiFetch, parseApiResponse, getApiBase, apiUrl } from "./api-client";
-import type { McpServerDTO, McpTool, ErrorTrackerTool, ErrorTrackerConfig } from "./mcp-error-types";
+import type { ErrorTrackerTool, ErrorTrackerConfig, SentryErrorEvent, SentryErrorSummary } from "./mcp-error-types";
+import type { ConnectorToolDTO } from "./types";
 
 export type McpServerDTO = {
   id: string;

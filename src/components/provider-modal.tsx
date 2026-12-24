@@ -73,8 +73,6 @@ const emptyForm: Form = {
   temperature: 0.2,
 };
 
-const [selectedPresetNames, setSelectedPresetNames] = useState<string[]>([]);
-
 export function ProviderModal({
   open,
   provider,
@@ -94,6 +92,7 @@ export function ProviderModal({
   const [testResult, setTestResult] = useState<{ latencyMs: number; reply: string } | null>(null);
   const [models, setModels] = useState<string[]>([]);
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [selectedPresetNames, setSelectedPresetNames] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open) return;
@@ -228,7 +227,7 @@ export function ProviderModal({
                 </button>
               );
             })}
-            {selectedPresetNames.length > 0 && <p>Selected {selectedPresetNames.length} preset{s: selectedPresetNames.length > 1} — <button className="button button-ghost small" onClick={() => { setSelectedPresetNames([]); setForm(emptyForm); setModels([]); setSelectedModels([]); }}>Clear selections</button>}</p>}
+            {selectedPresetNames.length > 0 && <p>Selected {selectedPresetNames.length} preset{selectedPresetNames.length > 1 ? "s" : ""} — <button className="button button-ghost small" onClick={() => { setSelectedPresetNames([]); setForm(emptyForm); setModels([]); setSelectedModels([]); }}>Clear selections</button></p>}
           </div>}
           <div className="form-grid">
             <label><span>Display name</span><input value={form.name} onChange={(event) => update("name", event.target.value)} placeholder="My coding model" /></label>
