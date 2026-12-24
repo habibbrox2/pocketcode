@@ -432,6 +432,12 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
                     }
                     map["updatedAt"] = JsonPrimitive(nowIso())
                     val updated = JsonObject(map)
+                    if (body.containsKey("isActive") && body.bool("isActive")) {
+                        store.list("provider").filter { it.str("id") != id }.forEach { other ->
+                            val otherMap = other.toMutableMap().apply { put("isActive", JsonPrimitive(false)) }
+                            store.put("provider", other.str("id"), JsonObject(otherMap))
+                        }
+                    }
                     store.put("provider", id, updated)
                     buildJsonObject {
                         put("provider", store.providerDto(updated))

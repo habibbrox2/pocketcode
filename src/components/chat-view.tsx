@@ -169,6 +169,8 @@ export function ChatView({
   onSend,
   onResolve,
   onOpenProvider,
+  providers,
+  onSelectProvider,
   project,
   preferences,
   notify,
@@ -181,6 +183,8 @@ export function ChatView({
   onSend: (prompt: string, attachments: AttachmentDTO[]) => void;
   onResolve: (runId: string, decisions: Record<string, "approved" | "rejected">) => void;
   onOpenProvider: () => void;
+  providers?: ProviderDTO[];
+  onSelectProvider?: (id: string) => void | Promise<void>;
   project: ProjectDTO;
   preferences: AppPreferences;
   notify: (message: string, error?: boolean) => void;
@@ -190,6 +194,7 @@ export function ChatView({
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<AttachmentDTO[]>([]);
   const [attachmentMenu, setAttachmentMenu] = useState(false);
+  const [providerMenu, setProviderMenu] = useState(false);
   const [projectPicker, setProjectPicker] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -357,7 +362,11 @@ export function ChatView({
           <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
           }} placeholder={provider ? "Give Claude a grounded coding task…" : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
-          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button>{provider?.model && <button className="button button-ghost small change-model-button" onClick={onOpenProvider} aria-label="Change model"><Bot size={14} /> Change</button>}</div><span className="composer-provider"><span className="provider-mini-dot" />{provider ? `${provider.name} · ${provider.model}` : "No provider"}</span><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await fetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) }); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
+          {providerMenu && <div className="provider-switcher" role="menu" aria-label="Switch provider or model">
+            <div className="provider-switcher-head"><span>Switch provider / model</span><button onClick={() => { setProviderMenu(false); onOpenProvider(); }}>Edit current</button></div>
+            {providers?.length ? providers.map((item) => <button key={item.id} role="menuitem" className={item.id === session.providerId ? "active" : ""} disabled={busy} onClick={async () => { setProviderMenu(false); await onSelectProvider?.(item.id); }}><span className="provider-mini-dot" /><span><strong>{item.name}</strong><small>{item.model}</small></span>{item.id === session.providerId && <Check size={15} />}</button>) : <p className="provider-switcher-empty">No providers saved yet. Use “Edit current” or Settings to connect one.</p>}
+          </div>}
+          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button>{(provider?.model || providers?.length) && <button className="button button-ghost small change-model-button" onClick={() => setProviderMenu((value) => !value)} aria-label="Change provider or model" aria-expanded={providerMenu}><Bot size={14} /> Change</button>}</div><span className="composer-provider"><span className="provider-mini-dot" />{provider ? `${provider.name} · ${provider.model}` : "No provider"}</span><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await fetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) }); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
         </div>
         <p className="composer-disclaimer">Mutations always require approval. Images are resized locally and sent only to your selected provider.</p>
       </div>}
