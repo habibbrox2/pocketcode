@@ -197,22 +197,9 @@ class LocalStore(context: Context) {
     suspend fun ensureSeed() {
         if (get("preference", "default") == null) put("preference", "default", defaultPreferences)
         if (get("catalog", "seeded") != null) return
-        val projectId = newId()
-        val timestamp = nowIso()
-        val project = buildJsonObject {
-            put("id", projectId)
-            put("name", "Pocket Code Local")
-            put("slug", "pocket-code-local")
-            put("rootPath", "/workspace/pocket-code-local")
-            put("description", "Local on-device project stored in encrypted-room SQLite. Edit files, run checks, and connect a provider.")
-            put("isPinned", true)
-            put("createdAt", timestamp)
-            put("updatedAt", timestamp)
-        }
-        put("project", projectId, project)
-        seedFile(projectId, "README.md", "# Pocket Code Local\n\nThis workspace runs fully on your Android device using a local Kotlin HTTP server and SQLite database.\n")
-        seedFile(projectId, "CLAUDE.md", "# Repository instructions\n\nRead a file before changing it. Keep changes focused. Every write or delete still requires human approval.\n")
-        put("catalog", "seeded", buildJsonObject { put("at", timestamp) })
+        // Intentionally no default/demo project: a fresh install starts with
+        // zero projects and the user creates their first project from the UI.
+        put("catalog", "seeded", buildJsonObject { put("at", nowIso()) })
     }
 
     private suspend fun seedFile(projectId: String, path: String, content: String) {

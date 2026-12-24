@@ -43,3 +43,13 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ project, workspace: await getBootstrap() });
   } catch (error) { return apiError(error); }
 }
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const id = requiredString(request.nextUrl.searchParams.get("id"), "Project ID", 80);
+    // Files and sessions cascade from the projects row (see db/schema.ts).
+    const [project] = await db.delete(projects).where(eq(projects.id, id)).returning();
+    if (!project) throw new Error("Project not found.");
+    return NextResponse.json({ ok: true, workspace: await getBootstrap() });
+  } catch (error) { return apiError(error); }
+}

@@ -200,11 +200,28 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
                 val project = store.get("project", id) ?: throw IllegalArgumentException("Project not found.")
                 val map = project.toMutableMap().apply {
                     if (body.containsKey("isPinned")) put("isPinned", JsonPrimitive(body.bool("isPinned")))
+                    if (body.containsKey("name")) put("name", JsonPrimitive(bodyString(body, "name", 80)))
                     if (body.containsKey("description")) put("description", JsonPrimitive(body.str("description").take(600)))
                     put("updatedAt", JsonPrimitive(nowIso()))
                 }
                 store.put("project", id, JsonObject(map))
                 buildJsonObject { put("workspace", buildBootstrap(store, engine, null)) }
+            }
+        }
+        delete("/projects") {
+            api(call) {
+                val id = call.parameters["id"] ?: throw IllegalArgumentException("Project ID is required.")
+                store.get("project", id) ?: throw IllegalArgumentException("Project not found.")
+                store.list("session").filter { it.str("projectId") == id }.forEach { session ->
+                    val sessionId = session.str("id")
+                    store.list("message").filter { it.str("sessionId") == sessionId }.forEach { store.delete("message", it.str("id")) }
+                    store.list("run").filter { it.str("sessionId") == sessionId }.forEach { store.delete("run", it.str("id")) }
+                    store.list("toolAction").filter { it.str("sessionId") == sessionId }.forEach { store.delete("toolAction", it.str("id")) }
+                    store.delete("session", sessionId)
+                }
+                store.list("file").filter { it.str("projectId") == id }.forEach { store.delete("file", it.str("id")) }
+                store.delete("project", id)
+                buildJsonObject { put("ok", true); put("workspace", buildBootstrap(store, engine, null)) }
             }
         }
         route("/sessions") {
