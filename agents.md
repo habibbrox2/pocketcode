@@ -51,8 +51,8 @@
 **Purpose**: Production release with auto-tag and auto-published Android APK.
 
 **Triggers**:
-- Push to `v*` tags (e.g., `v1.0.0`, `v1.1.0`)
-- Manual (`workflow_dispatch`) for custom releases
+- Manual (`workflow_dispatch`) ONLY (see `.github/workflows/release-prod.yml`)
+- ⚠️ Pushing a `v*` tag alone does **NOT** trigger this workflow. A tag is only a name; the build checks out the branch the workflow was dispatched from (default: `main`).
 
 **Jobs**:
 - `quality-gates` - TypeScript, Lint, Tests
@@ -128,21 +128,80 @@ gh pr create --title "feat: amazing feature" --body "Description of changes" --b
 
 ### 5. Tag-Based Auto-Release
 ```bash
-git tag v1.1.0
-git push origin v1.1.0
-# → GitHub Actions auto-runs quality-gates + creates release + uploads APK
+# ⚠️ NOT automatic: a tag push alone does not run release-prod.
+# First merge to main (see Release Integrity below), bump the version, then
+# dispatch release-prod FROM main with tag_name matching the tag.
+gh workflow run release-prod.yml --ref main -f tag_name=v1.1.0 -f release_title="PocketCode v1.1.0"
+# → then ALWAYS live-watch the run until it completes (see Live Monitoring)
 ```
 
 ---
 
-## 👀 Live Monitoring
+## 👀 Live Monitoring — ALWAYS LIVE-WATCH EVERY WORKFLOW
 
-**Important**: Feature branches are automatically deleted after merging to `main`. 
-Always watch the live merge status using subagents to verify successful merges and workflow execution.
+**Mandatory for every agent, every time.** Whenever any workflow is triggered
+(`cl-test`, `build-apk`, `release-prod`, PR checks), the agent MUST live-watch
+it to completion and report the final result. Never fire-and-forget, and never
+claim success before the run finishes.
 
-- Use `gh pr merge <number>` to merge PRs
-- Monitor Actions tab for workflow completion
-- Subagents can be used to check branch status and workflow runs in real-time
+```bash
+gh run list --limit 5                                  # find the run id
+gh run watch <run-id>                                  # live-watch until done
+gh run view <run-id>                                   # final status + jobs
+gh run view <run-id> --log-failed                      # if it failed, read why
+```
+
+Rules:
+- Use `gh run watch <run-id>` (foreground or background shell). If the watch
+  disconnects, immediately re-check with `gh run view <run-id>` — do not assume.
+- Report to the user: run URL, conclusion (success/failure), and duration.
+- On failure: read `--log-failed`, fix the cause, push, and watch the new run.
+  Do not report the task/release as done while a required run is red or pending.
+- Same for PRs: `gh pr checks <n> --watch` before merging; merge only when green.
+- Subagents may also watch runs, but the owning agent still verifies the final
+  `gh run view` result itself.
+
+---
+
+## 🔒 Release Integrity — NEVER RELEASE UNMERGED CODE (v1.2.0 incident)
+
+> 2026-12-24: `v1.2.0` was dispatched from `main` while the fixes lived only on
+> `feature/provider-selection`. The APK therefore shipped the old bugs
+> (literal `` `<Bot size={14} /> Change` `` text, `400 temperature must be 1`,
+> "Speech synthesis is unavailable"). `tag_name` input only **names** the
+> release — it does **NOT** select which code is built. The build always uses
+> the branch the workflow is dispatched from (`main` by default).
+
+Before ANY production release, ALL of the following are mandatory:
+
+1. **Merge first, release second.** Every fix/feature commit must already be on
+   `origin/main` (merged via PR). If unmerged commits exist, STOP: create/merge
+   the PR to `main` first. Never tag or dispatch a release to "include" them.
+   ```bash
+   git fetch origin
+   git rev-list --count origin/main..origin/feature/provider-selection
+   # MUST print 0 before releasing. If > 0, merge the PR first.
+   git branch -a --contains <fix-commit>   # must list main / remotes/origin/main
+   ```
+2. **Dispatch from `main` explicitly**, with a tag that does not yet exist:
+   ```bash
+   gh workflow run release-prod.yml --ref main -f tag_name=vX.Y.Z -f release_title="PocketCode vX.Y.Z"
+   ```
+3. **Verify the run built the right code** (branch + SHA must be `main` HEAD /
+   the merge commit), then live-watch it (see above):
+   ```bash
+   gh api repos/habibbrox2/pocketcode/actions/runs/<run-id> --jq '{branch:.head_branch, sha:.head_sha}'
+   ```
+4. **Verify the published release**: `gh release view vX.Y.Z` must show the APK
+   assets, and the tag must point at a commit contained in `main`
+   (`git branch -a --contains <tag-commit>` includes `main`).
+5. **Spot-check released code on `origin/main`** for the fixes being shipped,
+   e.g.: `git show origin/main:src/lib/provider.ts` contains
+   `rejectsTemperature`; `src/lib/device-speech.ts` and
+   `DeviceSpeechPlugin.java` exist; no literal `` `<Bot size={14} /> Change` ``
+   template string in `chat-view.tsx`.
+6. Only then tell the user the release is published — with the release URL,
+   run URL, branch/SHA built, and asset list.
 
 ---
 
