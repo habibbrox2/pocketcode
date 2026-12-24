@@ -63,6 +63,9 @@ export function Workspace() {
   const [lockBusy, setLockBusy] = useState(false);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [firstProjectName, setFirstProjectName] = useState("");
+  const [firstProjectDescription, setFirstProjectDescription] = useState("");
+  const [creatingFirstProject, setCreatingFirstProject] = useState(false);
   const hasStoredTab = useRef(false);
   const appliedDefaultTab = useRef(false);
   const session = data?.activeSession ?? null;
@@ -330,6 +333,28 @@ export function Workspace() {
   if (serverSetupOpen) return <ServerSetup title="Change Pocket Code server" currentUrl={getApiBase()} canCancel={Boolean(data)} onCancel={() => setServerSetupOpen(false)} onConnected={serverConnected} />;
   if (initialLoading && !data) return <div className="workspace-loading"><div className="loading-brand"><span className="brand-mark">P<span /></span><strong>POCKET HARNESS</strong></div><div className="loading-line"><span /></div><p>Opening persistent workspace…</p></div>;
   if (fatalError && !data) return <div className="workspace-fatal"><CircleAlert size={30} /><h1>Workspace unavailable</h1><p>{fatalError}</p>{getApiBase() && <small>Server: {getApiBase()}</small>}<button className="button button-primary" onClick={() => load()}><RefreshCw size={16} /> Retry connection</button><button className="button button-ghost" onClick={() => setServerSetupOpen(true)}><Settings2 size={16} /> Change server URL</button><Link href="/">Return to overview</Link></div>;
+  if (data && !project) return (
+    <div className="workspace-empty">
+      <div className="workspace-empty-card">
+        <span className="brand-mark">P<span /></span>
+        <h1>Create your first project</h1>
+        <p>PocketCode has no default project. Create one to get a workspace with starter files and a first chat session.</p>
+        <label className="workspace-empty-field"><span>Project name</span><input value={firstProjectName} onChange={(event) => setFirstProjectName(event.target.value)} placeholder="My coding project" maxLength={80} /></label>
+        <label className="workspace-empty-field"><span>Description</span><textarea value={firstProjectDescription} onChange={(event) => setFirstProjectDescription(event.target.value)} placeholder="What should the agent understand about this workspace?" rows={3} maxLength={600} /></label>
+        <button className="button button-primary" disabled={!firstProjectName.trim() || creatingFirstProject} onClick={async () => {
+          setCreatingFirstProject(true);
+          try {
+            const result = await requestJSON("/api/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: firstProjectName.trim(), description: firstProjectDescription, providerId: data.providers.find((item) => item.isActive)?.id }) }) as { workspace: BootstrapDTO };
+            applyWorkspace(result.workspace); setFirstProjectName(""); setFirstProjectDescription(""); notify("Project created");
+          } catch (error) { notify(error instanceof Error ? error.message : "Could not create project", true); }
+          finally { setCreatingFirstProject(false); }
+        }}>{creatingFirstProject ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create project</button>
+        <button className="button button-ghost" onClick={() => { setEditingProvider(data.providers.find((item) => item.isActive) ?? null); setProviderOpen(true); }}><KeyRound size={15} /> {data.providers.length ? "Edit AI provider" : "Connect AI provider"}</button>
+      </div>
+      <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
+      {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.message}</div>}
+    </div>
+  );
   if (!data || !session || !project) return null;
 
   const sessionList = <div className="session-list">{data.sessions.map((item) => <div key={item.id} className={`session-item ${item.id === session.id ? "active" : ""}`}><button onClick={() => { load(item.id); setSessionsOpen(false); setTab("chat"); }}><span className="session-icon"><MessageSquare size={14} /></span><span><strong>{item.title}</strong><small>{item.model || "No provider"} · {new Date(item.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</small></span>{item.status !== "idle" ? <LoaderCircle className="spin" size={13} /> : item.id === session.id ? <ChevronRight size={14} /> : null}</button>{item.id === session.id && data.sessions.length > 1 && <button className="session-delete" onClick={() => removeSession(item.id)} aria-label={`Delete session: ${item.title}`}><Trash2 size={12} /></button>}</div>)}</div>;

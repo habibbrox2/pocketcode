@@ -28,12 +28,12 @@ import { connectorDTO } from "./connectors";
 import { isCodeSandboxConfigured } from "./codesandbox-sandbox";
 
 export async function getBootstrap(requestedSessionId?: string | null): Promise<BootstrapDTO> {
-  const seed = await ensureSeed();
+  const firstProject = await ensureSeed();
   const providerRows = await db.select().from(providers).orderBy(asc(providers.createdAt));
   let sessionRows = await db.select().from(sessions).orderBy(desc(sessions.updatedAt)).limit(40);
-  if (!sessionRows.length) {
+  if (!sessionRows.length && firstProject) {
     const activeProvider = providerRows.find((provider) => provider.isActive) ?? providerRows[0];
-    const created = await createSession(seed.id, activeProvider?.id);
+    const created = await createSession(firstProject.id, activeProvider?.id);
     sessionRows = [created];
   }
   const projectRows = await db.select().from(projects).orderBy(asc(projects.createdAt));
