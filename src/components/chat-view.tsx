@@ -40,15 +40,7 @@ import type { MobileScreen } from "./screen-ui";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
 import { VideoRecorder } from "./video-recorder";
 
-const emptyForm: any = {};
-
-type ModelForm = {
-  model: string;
-};
-
-const [model, setModel] = useState<string>("");
-const [models, setModels] = useState<string[]>([]);
-const [isModelPickerOpen, setModelPickerOpen] = useState<boolean>(false);
+const suggestions = [
   { label: "Audit approval flow", prompt: "Audit src/domain/approval.ts and the tool registry. Explain any state-transition risks, then propose a focused fix if one is needed." },
   { label: "Harden provider URLs", prompt: "Inspect src/providers/messages.ts. Check endpoint normalization and credential handling, make a narrowly scoped improvement, and run the available checks." },
   { label: "Review Android manifest", prompt: "Review the Android manifest and MainActivity for security and lifecycle concerns. Ground your findings in the actual files; do not claim to run an emulator." },
@@ -199,6 +191,9 @@ export function ChatView({
   const [projectPicker, setProjectPicker] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [model, setModel] = useState<string>("");
+  const [models, setModels] = useState<string[]>([]);
+  const [isModelPickerOpen, setModelPickerOpen] = useState<boolean>(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const textInput = useRef<HTMLInputElement>(null);

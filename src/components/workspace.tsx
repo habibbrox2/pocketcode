@@ -57,10 +57,6 @@ export function Workspace() {
   const [serverSetupOpen, setServerSetupOpen] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ProviderDTO | null>(null);
-  const [mcpServers, setMcpServers] = useState<McpServerDTO[]>([]);
-  const [mcpServerOpen, setMcpServerOpen] = useState(false);
-  const [mcpAddingServer, setMcpAddingServer] = useState(false);
-  const [mcpServerEditing, setMcpServerEditing] = useState<McpServerDTO | null>(null);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [screenStack, setScreenStack] = useState<MobileScreen[]>([]);
   const [locked, setLocked] = useState(false);
@@ -216,7 +212,7 @@ export function Workspace() {
       else removeListener = () => { void handle.remove(); };
     });
     return () => { disposed = true; removeListener?.(); };
-  }, [providerOpen, sessionsOpen, tab, activeScreen, locked]);
+  }, [closeProvider, providerOpen, sessionsOpen, tab, activeScreen, locked]);
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     let remove = () => undefined;
