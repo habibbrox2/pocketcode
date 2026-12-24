@@ -7,11 +7,12 @@ import {
   MoreScreen, PersonalizeScreen, PrivacyScreen, SharingScreen, VoiceScreen,
 } from "./settings-screens";
 import { ConnectorBrowseScreen, ConnectorsScreen, ProjectsScreen } from "./project-connector-screens";
+import { DashboardView } from "./dashboard-view";
 
 export function MobileScreenHost({ screen, ...props }: ScreenProps & { screen: MobileScreen }) {
   let content;
   switch (screen) {
-    case "projects": content = <ProjectsScreen {...props} />; break;
+    case "dashboard": content = <DashboardView data={props.data} onWorkspace={props.onWorkspace} notify={props.notify} onBack={props.onBack} onOpenProvider={() => props.onOpenProvider()} />; break;
     case "connectors": content = <ConnectorsScreen {...props} />; break;
     case "connectorBrowse": content = <ConnectorBrowseScreen {...props} />; break;
     case "capabilities": content = <CapabilitiesScreen {...props} />; break;
