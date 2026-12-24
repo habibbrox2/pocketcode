@@ -254,7 +254,8 @@ export function Workspace() {
   };
 
   const selectProvider = async (id: string) => {
-    if (!session || session.providerId === id || session.status !== "idle") return;
+    if (!session || session.providerId === id) return;
+    if (session.status !== "idle") { notify("Finish or stop the current run before switching provider.", true); return; }
     setBusy(true);
     try {
       await requestJSON(`/api/sessions/${session.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: id }) });
@@ -266,14 +267,20 @@ export function Workspace() {
   };
 
   const providerSaved = async (saved: ProviderDTO, workspace: BootstrapDTO) => {
-    applyWorkspace(workspace);
-    const current = workspace.activeSession;
-    if (current?.status === "idle" && current.providerId !== saved.id) {
-      const result = await requestJSON(`/api/sessions/${current.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: saved.id }) }) as { workspace: BootstrapDTO };
-      applyWorkspace(result.workspace);
+    // Always apply the change to the session the user is actually viewing.
+    // The PATCH response bootstrap may contain a different (most-recent) session.
+    const current = session ?? workspace.activeSession;
+    const targetSessionId = current?.id;
+    const switching = !!targetSessionId && current.providerId !== saved.id;
+    const applied = switching && current.status === "idle";
+    if (applied) {
+      await requestJSON(`/api/sessions/${targetSessionId}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: saved.id }) });
     }
+    if (targetSessionId) await load(targetSessionId, true);
+    else applyWorkspace(workspace);
     setProviderOpen(false); setEditingProvider(null);
-    notify(`${saved.name} saved. Run a connection test if you have not yet.`);
+    if (switching && !applied) notify("Provider saved. It will apply after the current run finishes — switch again from Chat ▸ Change then.", true);
+    else notify(`${saved.name} · ${saved.model} saved${applied ? " and selected for this chat" : ""}.`);
   };
 
   const newSession = async () => {
@@ -345,7 +352,7 @@ export function Workspace() {
         <main className="workspace-main">
           <nav className="workspace-tabs" aria-label="Workspace views">{(["chat", "files", "runs"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => changeTab(item)}>{item === "chat" ? <MessageSquare size={15} /> : item === "files" ? <Files size={15} /> : <Activity size={15} />}<span>{item === "runs" ? "Run history" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i>{session.pendingActions.length}</i> : item === "runs" && session.runs?.length ? <small>{session.runs.length}</small> : null}</button>)}<div className="tab-spacer" /><span className="context-note">{provider ? <><Bot size={13} /> {provider.protocol === "anthropic" ? "Messages API" : "Chat Completions"}</> : "No model connected"}</span></nav>
           <div className="workspace-view">
-            {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onResolve={resolve} onOpenProvider={openCurrentProvider} />}
+            {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onResolve={resolve} onOpenProvider={openCurrentProvider} providers={data.providers} onSelectProvider={selectProvider} />}
             {tab === "files" && <FilesView project={project} selectedPath={selectedPath} onSelect={setSelectedPath} onFileSaved={fileSaved} onWorkspace={applyWorkspace} />}
             {tab === "runs" && <RunsView session={session} />}
             {tab === "settings" && <div className="mobile-settings-view"><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} /></div>}
