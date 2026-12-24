@@ -40,7 +40,15 @@ import type { MobileScreen } from "./screen-ui";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
 import { VideoRecorder } from "./video-recorder";
 
-const suggestions = [
+const emptyForm: any = {};
+
+type ModelForm = {
+  model: string;
+};
+
+const [model, setModel] = useState<string>("");
+const [models, setModels] = useState<string[]>([]);
+const [isModelPickerOpen, setModelPickerOpen] = useState<boolean>(false);
   { label: "Audit approval flow", prompt: "Audit src/domain/approval.ts and the tool registry. Explain any state-transition risks, then propose a focused fix if one is needed." },
   { label: "Harden provider URLs", prompt: "Inspect src/providers/messages.ts. Check endpoint normalization and credential handling, make a narrowly scoped improvement, and run the available checks." },
   { label: "Review Android manifest", prompt: "Review the Android manifest and MainActivity for security and lifecycle concerns. Ground your findings in the actual files; do not claim to run an emulator." },
@@ -53,13 +61,18 @@ function ToolIcon({ name }: { name: string }) {
 }
 
 function InlineChart({ source }: { source: string }) {
+  let spec: { title?: string; type?: string; data?: Array<{ label?: string; value?: number }> } | null = null;
+  let parseFailed = false;
   try {
-    const spec = JSON.parse(source) as { title?: string; type?: string; data?: Array<{ label?: string; value?: number }> };
-    const data = (spec.data ?? []).filter((item) => item.label && Number.isFinite(item.value)).slice(0, 12);
-    if (!data.length) return <pre className="chart-error">Chart spec needs data with label and numeric value fields.</pre>;
-    const maximum = Math.max(...data.map((item) => Math.abs(Number(item.value))), 1);
-    return <figure className="inline-chart"><figcaption>{spec.title ?? "Model-supplied chart"}</figcaption><div className={spec.type === "bar-horizontal" ? "horizontal" : "vertical"}>{data.map((item, index) => <div className="chart-item" key={`${item.label}-${index}`}><span>{item.label}</span><div className="chart-track"><i style={{ width: `${Math.max(2, Math.abs(Number(item.value)) / maximum * 100)}%` }} /></div><strong>{Number(item.value).toLocaleString()}</strong></div>)}</div><small>Local visualization of the model’s JSON chart spec. Values are not independently verified.</small></figure>;
-  } catch { return <pre className="chart-error">Invalid chart JSON. The source remains available in run history.</pre>; }
+    spec = JSON.parse(source) as { title?: string; type?: string; data?: Array<{ label?: string; value?: number }> };
+  } catch {
+    parseFailed = true;
+  }
+  if (parseFailed) return <pre className="chart-error">Invalid chart JSON. The source remains available in run history.</pre>;
+  const data = (spec!.data ?? []).filter((item) => item.label && Number.isFinite(item.value)).slice(0, 12);
+  if (!data.length) return <pre className="chart-error">Chart spec needs data with label and numeric value fields.</pre>;
+  const maximum = Math.max(...data.map((item) => Math.abs(Number(item.value))), 1);
+  return <figure className="inline-chart"><figcaption>{spec!.title ?? "Model-supplied chart"}</figcaption><div className={spec!.type === "bar-horizontal" ? "horizontal" : "vertical"}>{data.map((item, index) => <div className="chart-item" key={`${item.label}-${index}`}><span>{item.label}</span><div className="chart-track"><i style={{ width: `${Math.max(2, Math.abs(Number(item.value)) / maximum * 100)}%` }} /></div><strong>{Number(item.value).toLocaleString()}</strong></div>)}</div><small>Local visualization of the model’s JSON chart spec. Values are not independently verified.</small></figure>;
 }
 
 function RichMarkdown({ content, visualizations }: { content: string; visualizations: boolean }) {
@@ -274,8 +287,33 @@ export function ChatView({
           <span className="eyebrow">GROUNDED FROM THE FIRST CALL</span>
           <h2>What should we<br />work through?</h2>
           <p>The agent can inspect and change <strong>claude-android</strong>. Every edit pauses here for your review.</p>
-          {!provider ? <button className="connect-empty" onClick={onOpenProvider}><KeyRound size={18} /><span><strong>Connect a model to begin</strong><small>Anthropic or any OpenAI-compatible endpoint</small></span><ArrowUp size={17} /></button> : <div className="suggestion-list">{suggestions.map((suggestion, index) => <button key={suggestion.label} onClick={() => setDraft(suggestion.prompt)}><span>0{index + 1}</span><strong>{suggestion.label}</strong><ArrowUp size={15} /></button>)}</div>}
-          <div className="empty-boundary"><CircleDashed size={14} /> Static checks only. No shell, Git, emulator, or fabricated test output.</div>
+          {!provider ? (
+            <button className="connect-empty" onClick={onOpenProvider} aria-label="Connect a model to begin">
+              <KeyRound size={18} />
+              <span>
+                <strong>Connect a model to begin</strong>
+                <small>Anthropic or any OpenAI-compatible endpoint</small>
+              </span>
+              <ArrowUp size={17} />
+            </button>
+          ) : (
+            <div className="suggestion-list">
+              {suggestions.map((suggestion, index) => (
+                <button
+                  key={suggestion.label}
+                  onClick={() => setDraft(suggestion.prompt)}
+                  aria-label={`Suggestion ${index + 1}: ${suggestion.label}`}
+                >
+                  <span>0{index + 1}</span>
+                  <strong>{suggestion.label}</strong>
+                  <ArrowUp size={15} />
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="empty-boundary">
+            <CircleDashed size={14} /> Static checks only. No shell, Git, emulator, or fabricated test output.
+          </div>
         </div> : <div className="message-list">
           <div className="conversation-start"><span />SESSION START · {new Date(session.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}<span /></div>
           {messages.map((message) => message.role === "tool" ? <ToolMessage key={message.id} message={message} /> : <article key={message.id} className={`chat-message ${message.role}`}>
@@ -295,8 +333,9 @@ export function ChatView({
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />
           <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
-          }} placeholder={provider ? "Give Claude a grounded coding task…" : "Connect a provider to start…"} disabled={!provider || busy} rows={1} maxLength={20000} />
-          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label="Dictate task"><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label="Read latest response"><AudioLines size={16} /></button></div><span className="composer-provider"><span className="provider-mini-dot" />{provider ? `${provider.name} · ${provider.model}` : "No provider"}</span><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span><button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button></div>
+          }} placeholder={provider ? "Give Claude a grounded coding task…" : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
+          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className="button button-ghost small" onClick={() => setModelPickerOpen((v) => !v)} aria-label="Change model">{provider && provider.model ? `<Bot size={14} /> Change` : ""}</button></div><span className="composer-provider"><span className="provider-mini-dot" />{provider ? `${provider.name} · ${provider.model}` : "No provider"}</span><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span><button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button></div>
+          {isModelPickerOpen && provider && models.length > 0 ? <div className="model-picker-overlay"><div className="model-picker-container"><button className="model-picker-close" onClick={() => setModelPickerOpen(false)}>&times;</button><h3>Select Model</h3><ul>{models.map((m) => <li key={m} onClick={() => { setModel(m); setModelPickerOpen(false); }} className={model === m ? "model-picker-item selected" : "model-picker-item"}>{m}</li>)}{models.length === 0 && <li>No models fetched</li>}</ul></div></div> : ""}
         </div>
         <p className="composer-disclaimer">Mutations always require approval. Images are resized locally and sent only to your selected provider.</p>
       </div>}

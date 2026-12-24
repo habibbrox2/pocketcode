@@ -93,8 +93,8 @@ export function FilesView({
     <div className="files-view">
       <aside className="file-browser">
         <div className="file-browser-head"><span>EXPLORER</span><button className="icon-button small-icon" onClick={() => setCreating((value) => !value)} aria-label="New file"><FilePlus2 size={16} /></button></div>
-        <div className="file-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find in project" />{query && <button onClick={() => setQuery("")}><X size={13} /></button>}</div>
-        {creating && <div className="new-file-form"><input autoFocus value={newPath} onChange={(event) => setNewPath(event.target.value)} onKeyDown={(event) => event.key === "Enter" && create()} placeholder="src/new-file.ts" /><button onClick={create} disabled={busy === "create"}>{busy === "create" ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />}</button></div>}
+        <div className="file-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find in project" aria-label="Find in project" />{query && <button onClick={() => setQuery("")} aria-label="Clear file search"><X size={13} /></button>}</div>
+        {creating && <div className="new-file-form"><input autoFocus value={newPath} onChange={(event) => setNewPath(event.target.value)} onKeyDown={(event) => event.key === "Enter" && create()} placeholder="src/new-file.ts" aria-label="New file path" /><button onClick={create} disabled={busy === "create"} aria-label="Create file">{busy === "create" ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />}</button></div>}
         <div className="project-root"><Folder size={14} /><strong>{project.slug}</strong><span>{project.files.length}</span></div>
         <div className="file-list">{filtered.map((file) => {
           const parts = file.path.split("/");
@@ -121,7 +121,7 @@ export function FilesView({
           </div>
           <footer className="editor-status"><span>UTF-8</span><span>SPACES: 2</span><span>{languageFor(selected.path)}</span><span className={dirty ? "dirty" : ""}>{dirty ? "UNSAVED" : "SYNCED"}</span></footer>
         </> : <div className="no-selection"><FileCode2 size={30} /><h3>No file selected</h3><p>Create a file or choose one from the project explorer.</p></div>}
-        {(error || notice || checkOutput) && <div className={`editor-result ${error ? "error" : ""}`}><div>{error ? <CircleAlert size={16} /> : <Check size={16} />}<strong>{error || notice || "Deterministic check output"}</strong></div>{error && selected && <button onClick={() => { setDraft(selected.content); setError(""); }}>Reload saved version</button>}{checkOutput && <pre>{checkOutput}</pre>}<button className="result-close" onClick={() => { setError(""); setNotice(""); setCheckOutput(""); }}><X size={14} /></button></div>}
+        {(error || notice || checkOutput) && <div className={`editor-result ${error ? "error" : ""}`}><div>{error ? <CircleAlert size={16} /> : <Check size={16} />}<strong>{error || notice || "Deterministic check output"}</strong></div>{error && selected && <button onClick={() => { setDraft(selected.content); setError(""); }}>Reload saved version</button>}{checkOutput && <pre>{checkOutput}</pre>}<button className="result-close" onClick={() => { setError(""); setNotice(""); setCheckOutput(""); }} aria-label="Close result"><X size={14} /></button></div>}
       </section>
     </div>
   );

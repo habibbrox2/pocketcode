@@ -39,6 +39,26 @@ export type ConnectorDTO = {
   lastTestedAt: string | null;
 };
 
+export type McpServerDTO = {
+  id: string;
+  name: string;
+  url: string;
+  transport: "http" | "sse" | "stdio" | "ws";
+  authToken: string | null;
+  headers: Record<string, string>;
+  isConnected: boolean;
+  lastError: string | null;
+  advertisedTools: ConnectorToolDTO[];
+  scope: "user" | "project";
+};
+
+export type McpTool = {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  readOnly: boolean;
+};
+
 export type ProviderDTO = {
   id: string;
   name: string;
