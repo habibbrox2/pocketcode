@@ -38,6 +38,7 @@ import type { AttachmentDTO, MessageDTO, ProjectDTO, ProviderDTO, SessionDTO, To
 import type { AppPreferences } from "@/lib/app-preferences";
 import type { MobileScreen } from "./screen-ui";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
+import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
 import { VideoRecorder } from "./video-recorder";
 
 const suggestions = [
@@ -191,9 +192,6 @@ export function ChatView({
   const [projectPicker, setProjectPicker] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [speaking, setSpeaking] = useState(false);
-  const [model, setModel] = useState<string>("");
-  const [models, setModels] = useState<string[]>([]);
-  const [isModelPickerOpen, setModelPickerOpen] = useState<boolean>(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const textInput = useRef<HTMLInputElement>(null);
@@ -227,16 +225,26 @@ export function ChatView({
     });
   };
 
-  const speakLatest = () => {
-    if (!("speechSynthesis" in window)) { notify("Speech synthesis is unavailable on this device.", true); return; }
-    if (speaking) { window.speechSynthesis.cancel(); setSpeaking(false); return; }
+  const speakLatest = async () => {
+    if (speaking) { await stopDeviceSpeech(); setSpeaking(false); return; }
+    if (!isDeviceSpeechAvailable()) { notify("Speech synthesis is unavailable on this device.", true); return; }
     const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
     if (!latest) { notify("There is no assistant response to read yet."); return; }
-    const utterance = new SpeechSynthesisUtterance(latest.content.replace(/```[\s\S]*?```/g, " Code block omitted from speech. ").slice(0, 8000));
+    const text = latest.content.replace(/```[\s\S]*?```/g, " Code block omitted from speech. ").slice(0, 8000);
     const preset = { rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset];
-    utterance.lang = preferences.voiceLanguage; utterance.pitch = preset[0]; utterance.rate = preset[1] * preferences.speechRate;
-    utterance.onend = () => setSpeaking(false); utterance.onerror = () => setSpeaking(false);
-    setSpeaking(true); window.speechSynthesis.speak(utterance);
+    setSpeaking(true);
+    try {
+      await speakDeviceText({
+        text,
+        language: preferences.voiceLanguage,
+        pitch: preset[0],
+        rate: preset[1] * preferences.speechRate,
+      });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Speech synthesis failed.", true);
+    } finally {
+      setSpeaking(false);
+    }
   };
 
   const imageSelected = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -329,8 +337,7 @@ export function ChatView({
           <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
           }} placeholder={provider ? "Give Claude a grounded coding task…" : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
-          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className="button button-ghost small" onClick={() => setModelPickerOpen((v) => !v)} aria-label="Change model">{provider && provider.model ? `<Bot size={14} /> Change` : ""}</button></div><span className="composer-provider"><span className="provider-mini-dot" />{provider ? `${provider.name} · ${provider.model}` : "No provider"}</span><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span><button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button></div>
-          {isModelPickerOpen && provider && models.length > 0 ? <div className="model-picker-overlay"><div className="model-picker-container"><button className="model-picker-close" onClick={() => setModelPickerOpen(false)}>&times;</button><h3>Select Model</h3><ul>{models.map((m) => <li key={m} onClick={() => { setModel(m); setModelPickerOpen(false); }} className={model === m ? "model-picker-item selected" : "model-picker-item"}>{m}</li>)}{models.length === 0 && <li>No models fetched</li>}</ul></div></div> : ""}
+          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button>{provider?.model && <button className="button button-ghost small change-model-button" onClick={onOpenProvider} aria-label="Change model"><Bot size={14} /> Change</button>}</div><span className="composer-provider"><span className="provider-mini-dot" />{provider ? `${provider.name} · ${provider.model}` : "No provider"}</span><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span><button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button></div>
         </div>
         <p className="composer-disclaimer">Mutations always require approval. Images are resized locally and sent only to your selected provider.</p>
       </div>}

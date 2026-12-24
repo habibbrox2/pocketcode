@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         LocalServer.INSTANCE.start(getApplicationContext());
         registerPlugin(AppLockPlugin.class);
         registerPlugin(MediaPermissionsPlugin.class);
+        registerPlugin(DeviceSpeechPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

@@ -92,6 +92,31 @@ function headers(connection: ProviderConnection) {
   return result;
 }
 
+function rejectsTemperature(message: string) {
+  return /(^|\s)400(\s|:|$)/.test(message)
+    && /temperature/i.test(message)
+    && /(unsupported|must be|not supported|invalid|only)/i.test(message);
+}
+
+async function requestWithTemperatureFallback(
+  connection: ProviderConnection,
+  buildBody: (includeTemperature: boolean) => Record<string, unknown>,
+  retries: number,
+) {
+  const send = (body: Record<string, unknown>) => request(connection, {
+    method: "POST",
+    headers: headers(connection),
+    body: JSON.stringify(body),
+  }, retries);
+  try {
+    return await send(buildBody(true));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (!rejectsTemperature(message)) throw error;
+    return send(buildBody(false));
+  }
+}
+
 function parseArguments(value: unknown): Record<string, unknown> {
   if (typeof value !== "string") return {};
   try {
@@ -115,27 +140,23 @@ export async function callProvider(
   },
 ): Promise<ProviderReply> {
   const maxTokens = options.maxTokens ?? connection.maxTokens;
-  const common = {
+  const common = (includeTemperature: boolean) => ({
     model: connection.model,
     max_tokens: maxTokens,
-    temperature: connection.temperature,
-  };
+    ...(includeTemperature ? { temperature: connection.temperature } : {}),
+  });
 
   if (connection.protocol === "anthropic") {
-    const response = await request(connection, {
-      method: "POST",
-      headers: headers(connection),
-      body: JSON.stringify({
-        ...common,
-        system: options.system,
-        messages: options.messages,
-        tools: options.tools?.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          input_schema: tool.inputSchema,
-        })),
-      }),
-    }, options.retries ?? 1);
+    const response = await requestWithTemperatureFallback(connection, (includeTemperature) => ({
+      ...common(includeTemperature),
+      system: options.system,
+      messages: options.messages,
+      tools: options.tools?.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        input_schema: tool.inputSchema,
+      })),
+    }), options.retries ?? 1);
     const data = (await response.json()) as {
       content?: Array<Record<string, unknown>>;
       usage?: { input_tokens?: number; output_tokens?: number };
@@ -163,23 +184,19 @@ export async function callProvider(
     };
   }
 
-  const response = await request(connection, {
-    method: "POST",
-    headers: headers(connection),
-    body: JSON.stringify({
-      ...common,
-      messages: [{ role: "system", content: options.system }, ...options.messages],
-      tools: options.tools?.map((tool) => ({
-        type: "function",
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.inputSchema,
-        },
-      })),
-      tool_choice: options.tools?.length ? "auto" : undefined,
-    }),
-  }, options.retries ?? 1);
+  const response = await requestWithTemperatureFallback(connection, (includeTemperature) => ({
+    ...common(includeTemperature),
+    messages: [{ role: "system", content: options.system }, ...options.messages],
+    tools: options.tools?.map((tool) => ({
+      type: "function",
+      function: {
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.inputSchema,
+      },
+    })),
+    tool_choice: options.tools?.length ? "auto" : undefined,
+  }), options.retries ?? 1);
   const data = (await response.json()) as {
     choices?: Array<{ message?: Record<string, unknown> }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number };
