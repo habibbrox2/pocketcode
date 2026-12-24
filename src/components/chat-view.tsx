@@ -26,6 +26,7 @@ import {
   Paperclip,
   Play,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
   Square,
@@ -324,7 +325,7 @@ export function ChatView({
             <div className="message-body"><div className="message-meta"><strong>{message.role === "user" ? "You" : "Claude"}</strong><time>{new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{message.attachments?.length ? <div className="message-attachments">{message.attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={message.content} visualizations={preferences.inlineVisualizations} /></div></div>
           </article>)}
           {busy && <div className="agent-working"><span className="working-mark"><LoaderCircle className="spin" size={17} /></span><div><strong>Harness is working</strong><p>Waiting on the model or executing a read-only tool. New tool evidence appears as it is committed.</p></div></div>}
-          {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p></div></div>}
+          {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p><button className="button button-ghost small" onClick={() => { const lastUser = [...messages].reverse().find((m) => m.role === "user"); if (lastUser) onSend(lastUser.content, []); }}><RotateCcw size={14} /> Retry</button></div></div>}
         </div>}
       </div>
       {pending.length ? <ApprovalDock actions={pending} busy={busy} onResolve={onResolve} preferences={preferences} notify={notify} /> : <div className="composer-wrap">
