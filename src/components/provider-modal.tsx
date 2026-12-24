@@ -73,6 +73,8 @@ const emptyForm: Form = {
   temperature: 0.2,
 };
 
+const [selectedPresetNames, setSelectedPresetNames] = useState<string[]>([]);
+
 export function ProviderModal({
   open,
   provider,
@@ -210,8 +212,14 @@ export function ProviderModal({
           {!provider && <div className="preset-grid">
             {presets.map((preset) => {
               const Icon = preset.icon;
+              const isPresetSelected = selectedPresetNames.includes(preset.name);
               return (
-                <button key={preset.name} className={`preset ${form.name === preset.name && form.baseUrl === preset.baseUrl ? "selected" : ""}`} onClick={() => {
+                <button key={preset.name} className={`preset ${isPresetSelected ? "selected" : ""} ${form.name === preset.name && form.baseUrl === preset.baseUrl ? "selected" : ""}`} onClick={() => {
+                  if (isPresetSelected) {
+                    setSelectedPresetNames(selectedPresetNames.filter((n) => n !== preset.name));
+                  } else {
+                    setSelectedPresetNames([...selectedPresetNames, preset.name]);
+                  }
                   setForm({ ...emptyForm, ...preset, apiKey: "" });
                   setModels([]); setSelectedModels([]);
                   setError(""); setTestResult(null);
@@ -220,6 +228,7 @@ export function ProviderModal({
                 </button>
               );
             })}
+            {selectedPresetNames.length > 0 && <p>Selected {selectedPresetNames.length} preset{s: selectedPresetNames.length > 1} — <button className="button button-ghost small" onClick={() => { setSelectedPresetNames([]); setForm(emptyForm); setModels([]); setSelectedModels([]); }}>Clear selections</button>}</p>}
           </div>}
           <div className="form-grid">
             <label><span>Display name</span><input value={form.name} onChange={(event) => update("name", event.target.value)} placeholder="My coding model" /></label>
