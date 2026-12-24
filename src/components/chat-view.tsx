@@ -320,10 +320,29 @@ export function ChatView({
           </div>
         </div> : <div className="message-list">
           <div className="conversation-start"><span />SESSION START · {new Date(session.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}<span /></div>
-          {messages.map((message) => message.role === "tool" ? <ToolMessage key={message.id} message={message} /> : <article key={message.id} className={`chat-message ${message.role}`}>
-            <div className="message-avatar">{message.role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
-            <div className="message-body"><div className="message-meta"><strong>{message.role === "user" ? "You" : "Claude"}</strong><time>{new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{message.attachments?.length ? <div className="message-attachments">{message.attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={message.content} visualizations={preferences.inlineVisualizations} /></div></div>
-          </article>)}
+          {(() => {
+  const groups: Array<{ kind: "tool" | "msg"; items: MessageDTO[] }> = [];
+  for (const m of messages) {
+    if (m.role === "tool") {
+      const last = groups[groups.length - 1];
+      if (last && last.kind === "tool") last.items.push(m);
+      else groups.push({ kind: "tool", items: [m] });
+    } else {
+      groups.push({ kind: "msg", items: [m] });
+    }
+  }
+  return groups.map((group, gi) => group.kind === "tool" ? (
+    <details key={`tool-group-${gi}`} className="tool-timeline" open>
+      <summary><Wrench size={14} /> Tool execution timeline · {group.items.length} step{group.items.length === 1 ? "" : "s"}</summary>
+      <div className="tool-timeline-items">{group.items.map((m) => <ToolMessage key={m.id} message={m} />)}</div>
+    </details>
+  ) : (
+    <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`}>
+      <div className="message-avatar">{group.items[0].role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
+      <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : "Claude"}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div></div>
+    </article>
+  ));
+})()}
           {busy && <div className="agent-working"><span className="working-mark"><LoaderCircle className="spin" size={17} /></span><div><strong>Harness is working</strong><p>Waiting on the model or executing a read-only tool. New tool evidence appears as it is committed.</p></div></div>}
           {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p><button className="button button-ghost small" onClick={() => { const lastUser = [...messages].reverse().find((m) => m.role === "user"); if (lastUser) onSend(lastUser.content, []); }}><RotateCcw size={14} /> Retry</button></div></div>}
         </div>}
@@ -332,7 +351,7 @@ export function ChatView({
         <div className={`composer ${busy ? "is-busy" : ""}`}>
           {attachmentMenu && <div className="attachment-menu"><button onClick={() => textInput.current?.click()}><FileUp size={17} /><span>Upload text</span></button><button onClick={() => photoInput.current?.click()}><ImagePlus size={17} /><span>Photos</span></button><button onClick={() => cameraInput.current?.click()}><Camera size={17} /><span>Camera</span></button><button onClick={() => setProjectPicker((value) => !value)}><Files size={17} /><span>Project file</span></button><button onClick={() => { setRecorderOpen(true); setAttachmentMenu(false); }}><Video size={17} /><span>Record video</span></button><button onClick={() => { onOpenScreen("connectors"); setAttachmentMenu(false); }}><Network size={17} /><span>Connectors</span></button><button onClick={() => onPreference({ webSearch: !preferences.webSearch })}><Globe2 size={17} /><span>Web search {preferences.webSearch ? "on" : "off"}</span></button><button onClick={() => onOpenScreen("memory")}><Bot size={17} /><span>Memory</span></button></div>}
           {projectPicker && <div className="attachment-project-picker">{project.files.map((file) => <button key={file.id} onClick={() => insertProjectFile(file.path)}><FileCode2 size={13} />{file.path}<Plus size={12} /></button>)}</div>}
-          {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}</div>}
+          {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}{attachments.length > 1 && <button className="clear-attachments" onClick={() => setAttachments([])} aria-label="Clear all attachments">Clear all</button>}</div>}
           {speech.listening && <div className="dictation-status"><span className="dictation-pulse"><Mic2 size={14} /></span><span>Listening… speak naturally{preferences.liveTranscript ? "; interim words appear above" : ""}</span><button onClick={speech.stop}><Square size={12} /> Stop</button></div>}
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />
           <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
