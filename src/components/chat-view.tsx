@@ -14,6 +14,7 @@ import {
   ChevronDown,
   CircleAlert,
   CircleDashed,
+  Cpu,
   FileCode2,
   FileUp,
   Files,
@@ -40,7 +41,9 @@ import type { AppPreferences } from "@/lib/app-preferences";
 import type { MobileScreen } from "./screen-ui";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
 import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
+import { apiFetch, parseApiResponse } from "@/lib/api-client";
 import { VideoRecorder } from "./video-recorder";
+import type { ChatSelection } from "@/lib/chat-selection";
 
 const suggestions = [
   { label: "Audit approval flow", prompt: "Audit src/domain/approval.ts and the tool registry. Explain any state-transition risks, then propose a focused fix if one is needed." },
@@ -169,8 +172,11 @@ export function ChatView({
   onSend,
   onResolve,
   onOpenProvider,
-  providers,
-  onSelectProvider,
+  onSelectModel,
+  selection,
+  onSelectionChange,
+  projects,
+  onSelectContext,
   project,
   preferences,
   notify,
@@ -180,11 +186,14 @@ export function ChatView({
   session: SessionDTO;
   provider?: ProviderDTO;
   busy: boolean;
-  onSend: (prompt: string, attachments: AttachmentDTO[]) => void;
+  onSend: (prompt: string, attachments: AttachmentDTO[], mode?: "fast" | "reasoning") => void;
   onResolve: (runId: string, decisions: Record<string, "approved" | "rejected">) => void;
   onOpenProvider: () => void;
-  providers?: ProviderDTO[];
-  onSelectProvider?: (id: string) => void | Promise<void>;
+  onSelectModel?: (model: string) => Promise<boolean> | boolean | void;
+  selection?: ChatSelection;
+  onSelectionChange?: (partial: Partial<ChatSelection>) => void;
+  projects?: ProjectDTO[];
+  onSelectContext?: (projectId: string) => void | Promise<void>;
   project: ProjectDTO;
   preferences: AppPreferences;
   notify: (message: string, error?: boolean) => void;
@@ -194,7 +203,13 @@ export function ChatView({
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<AttachmentDTO[]>([]);
   const [attachmentMenu, setAttachmentMenu] = useState(false);
-  const [providerMenu, setProviderMenu] = useState(false);
+  const [model, setModel] = useState(provider?.model ?? session.model ?? "");
+  const [models, setModels] = useState<string[]>([]);
+  const [openMenu, setOpenMenu] = useState<"model" | "context" | null>(null);
+  const isModelPickerOpen = openMenu === "model";
+  const isContextPickerOpen = openMenu === "context";
+  const [modelQuery, setModelQuery] = useState("");
+  const [modelsLoading, setModelsLoading] = useState(false);
   const [projectPicker, setProjectPicker] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -216,9 +231,72 @@ export function ChatView({
   const submit = () => {
     const clean = draft.trim();
     if (!clean || busy || !provider || pending.length) return;
-    onSend(clean, attachments);
+    onSend(clean, attachments, selection?.mode ?? "fast");
     setDraft(""); setAttachments([]);
   };
+
+  useEffect(() => {
+    setModel(provider?.model ?? session.model ?? "");
+  }, [provider?.id, provider?.model, session.model]);
+
+  const providerIdRef = useRef(provider?.id);
+  providerIdRef.current = provider?.id;
+
+  // Close pickers when the provider changes so a stale model list can't be applied to it.
+  useEffect(() => { setOpenMenu(null); setModelQuery(""); }, [provider?.id]);
+
+  // Outside-click / Escape dismissal for the header picker menus.
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest(".chat-control-wrap")) setOpenMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setOpenMenu(null); };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => { document.removeEventListener("pointerdown", onPointerDown); document.removeEventListener("keydown", onKeyDown); };
+  }, [openMenu]);
+
+  const openModelPicker = async () => {
+    if (!provider || busy) return;
+    if (isModelPickerOpen) { setOpenMenu(null); return; }
+    const providerId = provider.id;
+    setOpenMenu("model");
+    setModelsLoading(true);
+    try {
+      const result = await parseApiResponse<{ models: string[] }>(await apiFetch("/api/providers/models", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ providerId }),
+      }));
+      if (providerIdRef.current !== providerId) return; // stale: provider changed mid-fetch
+      setModels(Array.from(new Set([provider.model, ...(result.models ?? [])].filter(Boolean))));
+    } catch (error) {
+      if (providerIdRef.current === providerId) setModels(provider.model ? [provider.model] : []);
+      notify(error instanceof Error ? error.message : "Could not fetch provider models", true);
+    } finally {
+      if (providerIdRef.current === providerId) setModelsLoading(false);
+    }
+  };
+
+  const activeModel = provider?.model || model || "";
+  const filteredModels = modelQuery.trim()
+    ? models.filter((item) => item.toLowerCase().includes(modelQuery.trim().toLowerCase()))
+    : models;
+
+  const chooseModel = async (next: string) => {
+    setOpenMenu(null); setModelQuery("");
+    if (!provider || busy || next === activeModel) return;
+    if (onSelectModel) {
+      const ok = await onSelectModel(next);
+      if (ok === false) return;
+    }
+    setModel(next);
+    onSelectionChange?.({ providerId: provider.id, model: next });
+  };
+
+  const mode = selection?.mode ?? "fast";
+  const toggleMode = () => onSelectionChange?.({ mode: mode === "fast" ? "reasoning" : "fast" });
 
   const dictate = () => {
     if (speech.listening) { speech.stop(); return; }
@@ -290,25 +368,20 @@ export function ChatView({
 
   return (
     <div className="chat-view">
-      <header className="chat-header">
-        {provider ? (
-          <div className="provider-pill" onClick={() => onOpenProvider()} aria-label="Change provider or model">
-            <span className="provider-mini-dot" />
-            <span>
-              <strong>{provider.name}</strong>
-              <small>{provider.model}</small>
-            </span>
-          </div>
-        ) : (
-          <div className="provider-pill" onClick={() => onOpenProvider()} aria-label="Connect a model to begin">
-            <KeyRound size={18} />
-            <span>
-              <strong>Connect a model to begin</strong>
-              <small>Anthropic or any OpenAI-compatible endpoint</small>
-            </span>
-          </div>
-        )}
-      </header>
+      <div className="chat-control-bar" aria-label="Model, mode and context controls">
+        <div className="chat-control-wrap chat-control-model">
+          <button type="button" className="chat-control-button" onClick={openModelPicker} disabled={!provider || busy} aria-haspopup="true" aria-expanded={isModelPickerOpen} aria-label={`Model: ${activeModel || "Select model"}. Tap to change model`}><Cpu size={15} /><span>Model: {activeModel || "Select model"}</span><ChevronDown size={14} /></button>
+          {isModelPickerOpen && <div className="model-picker-menu chat-control-menu" aria-label="Available models">
+            <label className="model-picker-search"><Search size={14} /><input value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} placeholder="Search models…" aria-label="Search models" /></label>
+            {modelsLoading ? <div className="model-picker-status"><LoaderCircle className="spin" size={14} /> Loading models…</div> : filteredModels.length ? filteredModels.map((item) => <button key={item} type="button" aria-current={item === activeModel ? "true" : undefined} aria-label={`Select model ${item}`} className={item === activeModel ? "active" : ""} onClick={() => chooseModel(item)}><span>{item}</span>{item === activeModel && <Check size={14} />}</button>) : <div className="model-picker-status">No models match. Add one in provider settings.</div>}
+          </div>}
+        </div>
+        <button type="button" className={`chat-mode-pill${mode === "reasoning" ? " active" : ""}`} onClick={toggleMode} disabled={busy} aria-pressed={mode === "reasoning"} aria-label={`Mode: ${mode === "fast" ? "Fast" : "Reasoning"}. Tap to switch between Fast and Reasoning`}>{mode === "fast" ? "Fast" : "Reasoning"}</button>
+        <div className="chat-control-wrap chat-control-context">
+          <button type="button" className="chat-control-button" onClick={() => setOpenMenu(isContextPickerOpen ? null : "context")} disabled={busy} aria-haspopup="true" aria-expanded={isContextPickerOpen} aria-label={`Context: ${project.name}. Tap to switch context`}><span>Context: {project.name}</span><ChevronDown size={14} /></button>
+          {isContextPickerOpen && <div className="model-picker-menu chat-control-menu context-picker-menu" aria-label="Select context">{(projects?.length ? projects : [project]).map((item) => <button key={item.id} type="button" aria-current={item.id === project.id ? "true" : undefined} aria-label={`Select context ${item.name}`} className={item.id === project.id ? "active" : ""} onClick={async () => { setOpenMenu(null); if (item.id !== project.id) await onSelectContext?.(item.id); }}><span>{item.name}</span>{item.id === project.id && <Check size={14} />}</button>)}</div>}
+        </div>
+      </div>
       <div className="message-scroll" ref={scrollRef}>
         {!messages.length ? <div className="empty-chat">
           <div className="empty-orbit"><Bot size={28} /><span /><span /></div>
@@ -368,7 +441,7 @@ export function ChatView({
   ));
 })()}
           {busy && <div className="agent-working"><span className="working-mark"><LoaderCircle className="spin" size={17} /></span><div><strong>Harness is working</strong><p>Waiting on the model or executing a read-only tool. New tool evidence appears as it is committed.</p></div></div>}
-          {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p><button className="button button-ghost small" onClick={() => { const lastUser = [...messages].reverse().find((m) => m.role === "user"); if (lastUser) onSend(lastUser.content, []); }}><RotateCcw size={14} /> Retry</button></div></div>}
+          {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p><button className="button button-ghost small" onClick={() => { const lastUser = [...messages].reverse().find((m) => m.role === "user"); if (lastUser) onSend(lastUser.content, [], selection?.mode ?? "fast"); }}><RotateCcw size={14} /> Retry</button></div></div>}
         </div>}
       </div>
       {pending.length ? <ApprovalDock actions={pending} busy={busy} onResolve={onResolve} preferences={preferences} notify={notify} /> : <div className="composer-wrap">
@@ -378,12 +451,13 @@ export function ChatView({
           {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}{attachments.length > 1 && <button className="clear-attachments" onClick={() => setAttachments([])} aria-label="Clear all attachments">Clear all</button>}</div>}
           {speech.listening && <div className="dictation-status"><span className="dictation-pulse"><Mic2 size={14} /></span><span>Listening… speak naturally{preferences.liveTranscript ? "; interim words appear above" : ""}</span><button onClick={speech.stop}><Square size={12} /> Stop</button></div>}
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />
+          <div className="composer-model-label">{activeModel || "No model selected"}</div>
           <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
-          }} placeholder={provider ? "Give Claude a grounded coding task…" : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
-          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button></div><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await fetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) }); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
+          }} placeholder={provider ? `Give ${provider.name} a grounded coding task…` : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
+          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button></div><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await fetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) }); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
         </div>
-        <p className="composer-disclaimer">Mutations always require approval. Images are resized locally and sent only to your selected provider.</p>
+        <p className="composer-disclaimer">Mutations always require approval. Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
       </div>}
       <VideoRecorder open={recorderOpen} onClose={() => setRecorderOpen(false)} notify={notify} />
     </div>

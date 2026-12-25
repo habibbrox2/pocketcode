@@ -23,6 +23,23 @@ export type ProviderReply = {
   outputTokens: number;
 };
 
+export type ChatMode = "fast" | "reasoning";
+
+/**
+ * Extra request params for a chat mode. Fast adds nothing (provider defaults).
+ * Reasoning asks for extended thinking where the protocol supports it:
+ * Anthropic `thinking` budget, OpenAI-compatible `reasoning_effort`.
+ * Callers must fall back to no mode params if the endpoint rejects them.
+ */
+export function modeParams(protocol: ProviderProtocol, mode: ChatMode | undefined, maxTokens: number): Record<string, unknown> {
+  if (!mode || mode === "fast") return {};
+  if (protocol === "anthropic") {
+    if (maxTokens < 2048) return {};
+    return { thinking: { type: "enabled", budget_tokens: Math.min(8192, Math.floor(maxTokens / 2)) } };
+  }
+  return { reasoning_effort: "high" };
+}
+
 export type ProviderTool = {
   name: string;
   description: string;
@@ -98,10 +115,17 @@ function rejectsTemperature(message: string) {
     && /(unsupported|must be|not supported|invalid|only)/i.test(message);
 }
 
-async function requestWithTemperatureFallback(
+function rejectsModeParams(message: string) {
+  return /(^|\s)400(\s|:|$)/.test(message)
+    && /(thinking|reasoning)/i.test(message);
+}
+
+async function requestWithFallbacks(
   connection: ProviderConnection,
-  buildBody: (includeTemperature: boolean) => Record<string, unknown>,
+  buildBody: (includeTemperature: boolean, includeMode: boolean) => Record<string, unknown>,
   retries: number,
+  hasModeParams: boolean,
+  includeTemperature: boolean,
 ) {
   const send = (body: Record<string, unknown>) => request(connection, {
     method: "POST",
@@ -109,11 +133,18 @@ async function requestWithTemperatureFallback(
     body: JSON.stringify(body),
   }, retries);
   try {
-    return await send(buildBody(true));
+    return await send(buildBody(includeTemperature, true));
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
-    if (!rejectsTemperature(message)) throw error;
-    return send(buildBody(false));
+    if (hasModeParams && rejectsModeParams(message)) return send(buildBody(includeTemperature, false));
+    if (rejectsTemperature(message)) {
+      if (!includeTemperature) throw error;
+      return send(buildBody(false, hasModeParams));
+    }
+    if (hasModeParams && /(^|\s)400(\s|:|$)/.test(message) && /(unsupported|invalid)/i.test(message)) {
+      return send(buildBody(includeTemperature, false));
+    }
+    throw error;
   }
 }
 
@@ -137,18 +168,25 @@ export async function callProvider(
     tools?: ProviderTool[];
     maxTokens?: number;
     retries?: number;
+    mode?: ChatMode;
   },
 ): Promise<ProviderReply> {
   const maxTokens = options.maxTokens ?? connection.maxTokens;
-  const common = (includeTemperature: boolean) => ({
+  const extra = modeParams(connection.protocol, options.mode, maxTokens);
+  const hasModeParams = Object.keys(extra).length > 0;
+  const includeTemperature = !("thinking" in extra);
+  // Anthropic rejects custom temperature alongside extended thinking.
+  const suppressTemperature = connection.protocol === "anthropic" && hasModeParams;
+  const common = (includeTemperature: boolean, includeMode: boolean) => ({
     model: connection.model,
     max_tokens: maxTokens,
-    ...(includeTemperature ? { temperature: connection.temperature } : {}),
+    ...(includeTemperature && !suppressTemperature ? { temperature: connection.temperature } : {}),
+    ...(includeMode ? extra : {}),
   });
 
   if (connection.protocol === "anthropic") {
-    const response = await requestWithTemperatureFallback(connection, (includeTemperature) => ({
-      ...common(includeTemperature),
+    const response = await requestWithFallbacks(connection, (includeTemperature, includeMode) => ({
+      ...common(includeTemperature, includeMode),
       system: options.system,
       messages: options.messages,
       tools: options.tools?.map((tool) => ({
@@ -156,7 +194,7 @@ export async function callProvider(
         description: tool.description,
         input_schema: tool.inputSchema,
       })),
-    }), options.retries ?? 1);
+    }), options.retries ?? 1, hasModeParams, includeTemperature);
     const data = (await response.json()) as {
       content?: Array<Record<string, unknown>>;
       usage?: { input_tokens?: number; output_tokens?: number };
@@ -184,8 +222,8 @@ export async function callProvider(
     };
   }
 
-  const response = await requestWithTemperatureFallback(connection, (includeTemperature) => ({
-    ...common(includeTemperature),
+  const response = await requestWithFallbacks(connection, (includeTemperature, includeMode) => ({
+    ...common(includeTemperature, includeMode),
     messages: [{ role: "system", content: options.system }, ...options.messages],
     tools: options.tools?.map((tool) => ({
       type: "function",
@@ -196,7 +234,7 @@ export async function callProvider(
       },
     })),
     tool_choice: options.tools?.length ? "auto" : undefined,
-  }), options.retries ?? 1);
+  }), options.retries ?? 1, hasModeParams, includeTemperature);
   const data = (await response.json()) as {
     choices?: Array<{ message?: Record<string, unknown> }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number };

@@ -8,7 +8,7 @@ export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as { sessionId?: string; prompt?: string; attachments?: Array<{ name?: string; mime?: string; data?: string; size?: number }> };
+    const body = (await request.json()) as { sessionId?: string; prompt?: string; mode?: string; attachments?: Array<{ name?: string; mime?: string; data?: string; size?: number }> };
     const sessionId = requiredString(body.sessionId, "Session ID", 80);
     const prompt = requiredString(body.prompt, "Task", 20_000);
     const attachments = (body.attachments ?? []).slice(0, 3).map((item) => ({
@@ -20,7 +20,10 @@ export async function POST(request: NextRequest) {
     if (attachments.some((item) => !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(item.mime) || !/^[A-Za-z0-9+/=]+$/.test(item.data))) {
       throw new Error("Attachments must be valid JPEG, PNG, WebP, or GIF images.");
     }
-    const result = await startAgentRun(sessionId, prompt, attachments);
+    if (body.mode !== undefined && body.mode !== "fast" && body.mode !== "reasoning") {
+      throw new Error("Mode must be fast or reasoning.");
+    }
+    const result = await startAgentRun(sessionId, prompt, attachments, body.mode === "reasoning" ? "reasoning" : "fast");
     const workspace = await getBootstrap(sessionId);
     return NextResponse.json({ result, workspace });
   } catch (error) {
