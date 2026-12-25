@@ -134,6 +134,7 @@ jobs:
           export RELEASE_STORE_FILE="$RUNNER_TEMP/release.keystore"
           cd android
           gradle assembleRelease --no-daemon
+          cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/foss-release.apk"
 
       - name: 🌐 Build PWA APK (distinct package + Pocket Code PWA name)
         shell: bash
@@ -154,6 +155,12 @@ jobs:
           cd ..
           cp android/app/build/outputs/apk/release/app-release.apk "pocketcode-pwa-${TAG}.apk"
           sha256sum "pocketcode-pwa-${TAG}.apk" > "pocketcode-pwa-${TAG}.apk.sha256"
+          FOSS_HASH=$(sha256sum "$RUNNER_TEMP/foss-release.apk" | awk '{print $1}')
+          PWA_HASH=$(sha256sum "pocketcode-pwa-${TAG}.apk" | awk '{print $1}')
+          if [ "$FOSS_HASH" = "$PWA_HASH" ]; then
+            echo "::error::PWA APK is byte-identical to the FOSS APK; APP_ID_OVERRIDE did not produce a distinct build."
+            exit 1
+          fi
 
       - name: 📦 Prepare release assets (FOSS APK + Android APK + PWA bundle + PWA APK)
         id: assets
@@ -161,21 +168,20 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$APK_SRC" ]; then
-            echo "::error::Release APK not found at $APK_SRC"
-            ls -la android/app/build/outputs/apk/release || true
+          FOSS_SRC="$RUNNER_TEMP/foss-release.apk"
+          if [ ! -f "$FOSS_SRC" ]; then
+            echo "::error::Saved FOSS APK not found at $FOSS_SRC"
             exit 1
           fi
 
-          # 1) FOSS app (signed release APK)
+          # 1) FOSS app (saved signed build from before the PWA variant was compiled)
           FOSS="pocketcode-foss-${TAG}.apk"
-          cp "$APK_SRC" "$FOSS"
+          cp "$FOSS_SRC" "$FOSS"
           sha256sum "$FOSS" > "$FOSS.sha256"
 
           # 2) Android general app (same signed build, general distribution name)
           ANDROID="pocketcode-android-${TAG}.apk"
-          cp "$APK_SRC" "$ANDROID"
+          cp "$FOSS_SRC" "$ANDROID"
           sha256sum "$ANDROID" > "$ANDROID.sha256"
 
           # 3) Android PWA app bundle (installable static web/PWA site)
