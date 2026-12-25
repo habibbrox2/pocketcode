@@ -134,7 +134,7 @@ jobs:
           export RELEASE_STORE_FILE="$RUNNER_TEMP/release.keystore"
           cd android
           gradle assembleRelease --no-daemon
-          cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/foss-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/foss-release.apk"
 
       - name: 🌐 Build PWA APK (distinct package + Pocket Code PWA name)
         shell: bash
