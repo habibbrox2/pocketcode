@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { messages, providers, runs, sessions, toolActions } from "@/db/schema";
-import { callProvider, type ProviderConnection } from "./provider";
+import { callProvider, type ChatMode, type ProviderConnection } from "./provider";
 import type { AttachmentDTO } from "./types";
 import { decryptSecret } from "./secrets";
 import { connectorProviderTools, connectorToolInfo, executeConnectorTool } from "./connectors";
@@ -27,7 +27,7 @@ import {
 
 type RawMessage = Record<string, unknown>;
 type TurnResult = { callId: string; content: string; isError?: boolean };
-type RunState = { messages: RawMessage[]; pendingResults: TurnResult[]; sandboxId?: string };
+type RunState = { messages: RawMessage[]; pendingResults: TurnResult[]; sandboxId?: string; mode?: ChatMode };
 
 function parseState(value: Record<string, unknown> | null): RunState {
   const rawMessages = value?.messages;
@@ -36,6 +36,7 @@ function parseState(value: Record<string, unknown> | null): RunState {
     messages: Array.isArray(rawMessages) ? (rawMessages as RawMessage[]) : [],
     pendingResults: Array.isArray(rawResults) ? (rawResults as TurnResult[]) : [],
     ...(typeof value?.sandboxId === "string" && value.sandboxId ? { sandboxId: value.sandboxId } : {}),
+    ...(value?.mode === "reasoning" || value?.mode === "fast" ? { mode: value.mode as ChatMode } : {}),
   };
 }
 
@@ -44,6 +45,7 @@ function stateJSON(state: RunState): Record<string, unknown> {
     messages: state.messages,
     pendingResults: state.pendingResults,
     ...(state.sandboxId ? { sandboxId: state.sandboxId } : {}),
+    ...(state.mode ? { mode: state.mode } : {}),
   };
 }
 
@@ -158,6 +160,10 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
         messages: state.messages,
         tools: availableTools,
         retries: preferences.providerRetry ? 1 : 0,
+        mode: state.mode,
+        maxTokens: state.mode === "reasoning"
+          ? Math.min(64_000, Math.max(connection.maxTokens * 2, 8192))
+          : connection.maxTokens,
       });
     } catch (error) {
       await db.update(runs).set({ state: stateJSON(state) }).where(eq(runs.id, runId));
@@ -304,7 +310,8 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
   );
 }
 
-export async function startAgentRun(sessionId: string, prompt: string, attachments: AttachmentDTO[] = []) {
+export async function startAgentRun(sessionId: string, prompt: string, attachments: AttachmentDTO[] = [], mode: ChatMode = "fast") {
+  const runMode: ChatMode = mode === "reasoning" ? "reasoning" : "fast";
   const cleanPrompt = prompt.trim();
   if (!cleanPrompt) throw new Error("Enter a task before starting a run.");
   if (cleanPrompt.length > 20_000) throw new Error("Keep a single task under 20,000 characters.");
@@ -344,7 +351,7 @@ export async function startAgentRun(sessionId: string, prompt: string, attachmen
       sessionId,
       providerId: provider.id,
       model: provider.model,
-      state: stateJSON({ messages: conversation, pendingResults: [] }),
+      state: stateJSON({ messages: conversation, pendingResults: [], mode: runMode }),
     })
     .returning();
   await db

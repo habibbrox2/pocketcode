@@ -12,8 +12,9 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
-  Files,
   FolderGit2,
+  Files,
+  Globe2,
   KeyRound,
   LoaderCircle,
   LockKeyhole,
@@ -39,6 +40,7 @@ import { MobileScreenHost } from "./mobile-screen-host";
 import type { MobileScreen } from "./screen-ui";
 import type { AppPreferences } from "@/lib/app-preferences";
 import { NativeAppLock } from "@/lib/native-app-lock";
+import { defaultModelForProvider, loadChatSelection, saveChatSelection, type ChatSelection } from "@/lib/chat-selection";
 
 type Tab = "chat" | "files" | "runs" | "settings";
 
@@ -58,6 +60,8 @@ export function Workspace() {
   const [providerOpen, setProviderOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ProviderDTO | null>(null);
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [providerMenuOpen, setProviderMenuOpen] = useState(false);
+  const [chatSelection, setChatSelection] = useState<ChatSelection>(() => loadChatSelection());
   const [screenStack, setScreenStack] = useState<MobileScreen[]>([]);
   const [locked, setLocked] = useState(false);
   const [lockBusy, setLockBusy] = useState(false);
@@ -89,14 +93,16 @@ export function Workspace() {
     setSelectedPath((current) => activeProject?.files.some((file) => file.path === current) ? current : activeProject?.files[0]?.path ?? null);
   };
 
-  const load = async (sessionId?: string, quiet = false) => {
+  const load = async (sessionId?: string, quiet = false): Promise<boolean> => {
     if (!quiet) setInitialLoading(true);
     try {
       const workspace = await requestJSON(`/api/bootstrap${sessionId ? `?sessionId=${sessionId}` : ""}`) as BootstrapDTO;
       applyWorkspace(workspace);
       setFatalError("");
+      return true;
     } catch (error) {
       if (!quiet) setFatalError(error instanceof Error ? error.message : "Could not load workspace");
+      return false;
     } finally {
       if (!quiet) setInitialLoading(false);
     }
@@ -154,7 +160,7 @@ export function Workspace() {
 
   const changeTab = (next: Tab) => { if (data?.preferences.haptics) nativeImpact(); setTab(next); };
 
-  const send = async (prompt: string, attachments: AttachmentDTO[]) => {
+  const send = async (prompt: string, attachments: AttachmentDTO[], mode: "fast" | "reasoning" = "fast") => {
     if (!session || !provider) { setProviderOpen(true); return; }
     setBusy(true);
     if (data?.preferences.haptics) nativeImpact("medium");
@@ -164,7 +170,7 @@ export function Workspace() {
     };
     setData((current) => current?.activeSession ? { ...current, activeSession: { ...current.activeSession, status: "running", messages: [...(current.activeSession.messages ?? []), optimistic] } } : current);
     try {
-      const result = await requestJSON("/api/agent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session.id, prompt, attachments }) }) as { workspace: BootstrapDTO };
+      const result = await requestJSON("/api/agent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session.id, prompt, attachments, mode }) }) as { workspace: BootstrapDTO };
       applyWorkspace(result.workspace);
       const latest = result.workspace.activeSession?.runs?.[0];
       if (latest?.status === "failed") notify(latest.error ?? "The run failed", true);
@@ -257,7 +263,7 @@ export function Workspace() {
   };
 
   const selectProvider = async (id: string) => {
-    if (!session || session.providerId === id) return;
+    if (!session || busy || session.providerId === id) return;
     if (session.status !== "idle") { notify("Finish or stop the current run before switching provider.", true); return; }
     setBusy(true);
     try {
@@ -265,7 +271,76 @@ export function Workspace() {
       await requestJSON(`/api/providers/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ isActive: true }) });
       await load(session.id, true);
       notify("Provider selected for this session");
-    } catch (error) { notify(error instanceof Error ? error.message : "Could not select provider", true); }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not select provider", true);
+      await load(session.id, true); // resync UI after a partial switch
+    }
+    finally { setBusy(false); }
+  };
+
+  const selectModel = async (nextModel: string) => {
+    if (!session || !provider) return false;
+    if (session.status !== "idle") { notify("Finish or stop the current run before switching model.", true); return false; }
+    if (provider.model === nextModel) return true;
+    setBusy(true);
+    try {
+      await requestJSON(`/api/providers/${provider.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: nextModel }) });
+      await requestJSON(`/api/sessions/${session.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: provider.id }) });
+      await load(session.id, true);
+      notify(`Model switched to ${nextModel}`);
+      return true;
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not switch model", true); await load(session.id, true); return false; }
+    finally { setBusy(false); }
+  };
+
+  // Single source of truth for chat header/composer pickers: {provider, model, mode, context, sessionId}.
+  // Provider/model/session mirror server state; mode/context persist locally and across app restarts.
+  useEffect(() => { saveChatSelection(chatSelection); }, [chatSelection]);
+
+  useEffect(() => {
+    setChatSelection((current) => {
+      const next: ChatSelection = {
+        ...current,
+        providerId: provider?.id ?? current.providerId,
+        model: provider ? defaultModelForProvider(provider) : current.model,
+        contextId: project?.id ?? current.contextId,
+        sessionId: session?.id ?? current.sessionId,
+      };
+      return JSON.stringify(next) === JSON.stringify(current) ? current : next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [provider?.id, provider?.model, project?.id, session?.id]);
+
+  const updateChatSelection = (partial: Partial<ChatSelection>) => {
+    setChatSelection((current) => ({ ...current, ...partial }));
+  };
+
+  // Outside-click / Escape dismissal for the header provider menu.
+  useEffect(() => {
+    if (!providerMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest(".provider-picker-wrap")) setProviderMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setProviderMenuOpen(false); };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => { document.removeEventListener("pointerdown", onPointerDown); document.removeEventListener("keydown", onKeyDown); };
+  }, [providerMenuOpen]);
+
+  const selectProjectContext = async (projectId: string) => {
+    if (!data || projectId === project?.id) return;
+    const existing = data.sessions.find((item) => item.projectId === projectId);
+    setBusy(true);
+    try {
+      if (existing) {
+        const ok = await load(existing.id, true);
+        if (!ok) { notify("Could not switch context", true); return; }
+      } else {
+        const result = await requestJSON("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId, providerId: provider?.id }) }) as { workspace: BootstrapDTO };
+        applyWorkspace(result.workspace);
+      }
+      updateChatSelection({ contextId: projectId });
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not switch context", true); }
     finally { setBusy(false); }
   };
 
@@ -363,9 +438,9 @@ export function Workspace() {
     <div className={`workspace-app ${data.preferences.fullScreen && (tab === "chat" || tab === "files") ? "workspace-fullscreen" : ""}`}>
       <header className="app-header">
         <div className="app-brand"><Link href="/" className="brand" aria-label="Back to overview"><span className="brand-mark">P<span /></span><span>POCKET<br />HARNESS</span></Link><span className="unofficial-badge">UNOFFICIAL</span></div>
-        <button className="mobile-session-button" onClick={() => setSessionsOpen(true)}><MessageSquare size={16} /><span>{session.title}</span><ChevronDown size={14} /></button>
+        <button className="mobile-session-button" onClick={() => setSessionsOpen(true)} aria-label={`Switch session, current: ${session.title}`}><MessageSquare size={16} /><span>{session.title}</span><ChevronDown size={14} /></button>
         <div className="app-breadcrumb"><FolderGit2 size={15} /><span>{project.slug}</span><ChevronRight size={13} /><strong>{session.title}</strong><span className={`session-status status-${session.status}`}><i />{session.status.replaceAll("_", " ")}</span></div>
-        <div className="app-header-actions"><button className="provider-pill" onClick={openCurrentProvider}>{provider ? <><span className="provider-mini-dot" /><span>{provider.name}</span><small>{provider.model}</small></> : <><KeyRound size={14} /><span>Connect provider</span></>}<ChevronDown size={13} /></button><button className="icon-button all-screens-trigger" onClick={() => openScreen("more", true)} aria-label="Open all app screens"><Menu size={17} /></button><Link href="/" className="icon-button desktop-only" aria-label="Overview"><ArrowLeft size={17} /></Link></div>
+        <div className="app-header-actions"><div className="provider-picker-wrap"><button className="provider-pill" onClick={() => provider ? setProviderMenuOpen((value) => !value) : openCurrentProvider()} disabled={busy} aria-haspopup="true" aria-expanded={providerMenuOpen} aria-label={provider ? `Provider: ${provider.name}. Tap to change provider` : "Connect provider"}>{provider ? <><Globe2 size={15} /><span className="provider-picker-name"><span className="provider-mini-dot" />{provider.name}</span><small>{provider.model}</small></> : <><KeyRound size={14} /><span>Connect provider</span></>}<ChevronDown size={13} /></button>{providerMenuOpen && provider && <div className="provider-picker-menu" aria-label="Select provider">{data.providers.map((item) => <button key={item.id} type="button" aria-current={item.id === provider.id ? "true" : undefined} aria-label={`Select provider ${item.name}`} className={item.id === provider.id ? "active" : ""} onClick={() => { setProviderMenuOpen(false); void selectProvider(item.id); }}><Globe2 size={15} /><span><strong>{item.name}</strong><small>{item.model}</small></span>{item.id === provider.id ? <Check size={15} /> : null}</button>)}<button type="button" className="provider-picker-add" aria-label={data.providers.length ? "Edit provider" : "Connect provider"} onClick={() => { setProviderMenuOpen(false); openCurrentProvider(); }}><Plus size={15} /><span><strong>{data.providers.length ? "Edit provider" : "Connect provider"}</strong><small>Add or edit API key and endpoint</small></span></button></div>}</div><button className="icon-button all-screens-trigger" onClick={() => openScreen("more", true)} aria-label="Open all app screens"><Menu size={17} /></button><Link href="/" className="icon-button desktop-only" aria-label="Overview"><ArrowLeft size={17} /></Link></div>
       </header>
       <div className="workspace-grid">
         <aside className="workspace-left">
@@ -377,7 +452,7 @@ export function Workspace() {
         <main className="workspace-main">
           <nav className="workspace-tabs" aria-label="Workspace views">{(["chat", "files", "runs"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => changeTab(item)}>{item === "chat" ? <MessageSquare size={15} /> : item === "files" ? <Files size={15} /> : <Activity size={15} />}<span>{item === "runs" ? "Run history" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i>{session.pendingActions.length}</i> : item === "runs" && session.runs?.length ? <small>{session.runs.length}</small> : null}</button>)}<div className="tab-spacer" /><span className="context-note">{provider ? <><Bot size={13} /> {provider.protocol === "anthropic" ? "Messages API" : "Chat Completions"}</> : "No model connected"}</span></nav>
           <div className="workspace-view">
-            {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onResolve={resolve} onOpenProvider={openCurrentProvider} providers={data.providers} onSelectProvider={selectProvider} />}
+            {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />}
             {tab === "files" && <FilesView project={project} selectedPath={selectedPath} onSelect={setSelectedPath} onFileSaved={fileSaved} onWorkspace={applyWorkspace} />}
             {tab === "runs" && <RunsView session={session} />}
             {tab === "settings" && <div className="mobile-settings-view"><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} /></div>}
