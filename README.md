@@ -107,6 +107,9 @@ Pocket Harness includes a native-style screen navigation system with the followi
 - **Screen navigation**: `onNavigate` function routes between screens using `MobileScreen` enum
 - **Preferences management**: `onPreference` handles saving user settings (haptics, app lock, web search, memory, etc.)
 - **Video recording**: Integrated via `VideoRecorder` component for dictation/voice features
+- **Default Chat tab**: The runtime app always opens on the Chat tab on every launch, regardless of the previously used tab or settings.
+- **Context-aware suggestions**: Empty-chat suggestions adapt to the current project/session and recent device usage; the existing default suggestions are the fallback when no usable context or usage exists.
+- **Device backup and restore**: Runtime app data is preserved across uninstall/reinstall as a passphrase-encrypted snapshot in a user-selected SAF folder, with Restore, Delete backup, and Clear all data in Privacy → Device backup. See [`ANDROID.md`](ANDROID.md#device-backup-and-restore) for the full platform boundary and limits.
 
 ### Screen Navigation Flow
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import app.pocketharness.claude.backup.BackupRuntime
 import java.security.KeyStore
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -132,13 +133,27 @@ class LocalStore(context: Context) {
     suspend fun list(kind: String): List<JsonObject> = dao.list(kind).map { parseJsonObject(it.json) }
     suspend fun get(kind: String, id: String): JsonObject? = dao.get(kind, id)?.let { parseJsonObject(it.json) }
     suspend fun put(kind: String, id: String, value: JsonObject) {
-        dao.upsert(RecordEntity(kind, id, value.toString()))
+        BackupRuntime.mutate {
+            dao.upsert(RecordEntity(kind, id, value.toString()))
+        }
     }
-    suspend fun delete(kind: String, id: String) = dao.delete(kind, id)
-    suspend fun clear(kind: String) = dao.clear(kind)
+    suspend fun delete(kind: String, id: String) {
+        BackupRuntime.mutate {
+            dao.delete(kind, id)
+        }
+    }
+    suspend fun clear(kind: String) {
+        BackupRuntime.mutate {
+            dao.clear(kind)
+        }
+    }
+    suspend fun clearSessions() {
+        BackupRuntime.mutate {
+            dao.clearSessions()
+        }
+    }
 
     private val defaultPreferences = buildJsonObject {
-        put("defaultTab", "chat")
         put("haptics", true)
         put("fullScreen", false)
         put("appLock", false)
@@ -183,7 +198,7 @@ class LocalStore(context: Context) {
             val value = input[key] as? JsonPrimitive
             if (value != null && value.booleanOrNull != null) merged[key] = JsonPrimitive(value.booleanOrNull!!)
         }
-        listOf("defaultTab", "toolAccess", "voicePreset", "voiceLanguage", "dictationLanguage").forEach { key ->
+        listOf("toolAccess", "voicePreset", "voiceLanguage", "dictationLanguage").forEach { key ->
             (input[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.length <= 80 }?.let { merged[key] = JsonPrimitive(it) }
         }
         (input["speechRate"] as? JsonPrimitive)?.doubleOrNull?.let { merged["speechRate"] = JsonPrimitive(it.coerceIn(0.5, 2.0)) }

@@ -1,6 +1,7 @@
 package app.pocketharness.claude.local
 
 import android.content.Context
+import app.pocketharness.claude.backup.BackupRuntime
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -41,6 +42,7 @@ object LocalServer {
         synchronized(this) {
             if (started) return
             val appContext = context.applicationContext
+            BackupRuntime.init(appContext)
             val store = LocalStore(appContext)
             val engine = LocalAgentEngine(store)
             val assets = appContext.assets
@@ -238,7 +240,7 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
             }
             delete("/clear") {
                 api(call) {
-                    store.dao.clearSessions()
+                    store.clearSessions()
                     buildJsonObject { put("workspace", buildBootstrap(store, engine, null)) }
                 }
             }

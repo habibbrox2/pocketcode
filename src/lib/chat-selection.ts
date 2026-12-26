@@ -1,4 +1,6 @@
 import type { ChatMode } from "./provider";
+import { readDeviceValue, writeDeviceValue } from "./device-storage";
+import { requestDeviceBackupSync } from "./device-backup";
 
 export type { ChatMode };
 
@@ -17,11 +19,12 @@ export const DEFAULT_CHAT_SELECTION: ChatSelection = {
   mode: "fast",
 };
 
-export function loadChatSelection(): ChatSelection {
+export async function loadChatSelection(): Promise<ChatSelection> {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = await readDeviceValue(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_CHAT_SELECTION };
-    const parsed = JSON.parse(raw) as Partial<ChatSelection>;
+    const parsed = JSON.parse(raw) as Partial<ChatSelection> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ...DEFAULT_CHAT_SELECTION };
     return {
       providerId: typeof parsed.providerId === "string" ? parsed.providerId : undefined,
       model: typeof parsed.model === "string" ? parsed.model : "",
@@ -34,12 +37,18 @@ export function loadChatSelection(): ChatSelection {
   }
 }
 
-export function saveChatSelection(selection: ChatSelection): void {
+export async function saveChatSelection(selection: ChatSelection): Promise<void> {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(selection));
+    await writeDeviceValue(STORAGE_KEY, JSON.stringify(selection));
+    void requestDeviceBackupSync();
   } catch {
     // Storage can be unavailable (private mode); selection still works in-memory.
   }
+}
+
+/** Persistence must wait until the startup load has applied the stored selection. */
+export function shouldPersistChatSelection(loaded: boolean): boolean {
+  return loaded;
 }
 
 /** Valid default model for a provider: its own configured model. */

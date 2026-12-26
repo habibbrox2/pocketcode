@@ -37,6 +37,15 @@ interface RecordDao {
 
     @Query("DELETE FROM records WHERE kind IN ('session', 'run', 'message', 'toolAction')")
     suspend fun clearSessions()
+
+    @Query("SELECT * FROM records")
+    suspend fun all(): List<RecordEntity>
+
+    @Query("DELETE FROM records")
+    suspend fun clearAll()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(records: List<RecordEntity>)
 }
 
 @Database(entities = [RecordEntity::class], version = 1, exportSchema = false)

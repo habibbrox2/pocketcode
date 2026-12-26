@@ -3,13 +3,13 @@
 import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
 import { isLoopbackApiBase, normalizeApiBase } from "./api-client";
+import { requestDeviceBackupSync } from "./device-backup";
 
 const KEY = "pocket-harness-workspace-v1";
 const SERVER_KEY = "pocket-harness-server-url-v1";
 
 export type WorkspacePreferences = {
   sessionId?: string;
-  tab?: "chat" | "files" | "runs" | "settings";
   selectedPath?: string;
 };
 
@@ -31,6 +31,7 @@ export async function writeWorkspacePreferences(value: WorkspacePreferences) {
   try {
     if (Capacitor.isNativePlatform()) await Preferences.set({ key: KEY, value: raw });
     else window.localStorage.setItem(KEY, raw);
+    void requestDeviceBackupSync();
   } catch {
     // Persistence is best-effort when browser storage is unavailable.
   }
