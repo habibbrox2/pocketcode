@@ -24,6 +24,11 @@ export const CONNECTOR_CATALOG = [
   // Image Generation
   { id: "image-gen", name: "Image Generation", mark: "I", color: "#ec4899", category: "Image Generation", description: "Generate images with GPT-Image-1, Stable Diffusion, Flux, or MCP.", auth: "API Key", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
   { id: "image-edit", name: "Image Editing", mark: "E", color: "#ec4899", category: "Image Generation", description: "Edit and refine existing images.", auth: "API Key", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  // Build & Deployment
+  { id: "docker", name: "Docker", mark: "D", color: "#38bdf8", category: "Developer tools", description: "Run and manage containers, orchestrate deployments.", auth: "API Key", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  { id: "npm", name: "npm", mark: "N", color: "#cb3837", category: "Developer tools", description: "Access to the npm package registry and tools.", auth: "API Key", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  { id: "vercel", name: "Vercel", mark: "V", color: "#000000", category: "Developer tools", description: "Deploy and host frontend projects on Vercel.", auth: "Token", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  { id: "netlify", name: "Netlify", mark: "N", color: "#3a6b4c", category: "Developer tools", description: "Deploy static sites and serverless functions.", auth: "Token", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
 ] as const;
 
 export type CatalogEntry = (typeof CONNECTOR_CATALOG)[number];
