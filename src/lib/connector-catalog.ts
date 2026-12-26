@@ -14,9 +14,16 @@ export const CONNECTOR_CATALOG = [
   { id: "cloudflare", name: "Cloudflare", mark: "CF", color: "#f6821f", category: "Infrastructure", description: "Inspect Workers, DNS, observability, and account configuration.", auth: "Cloudflare API token", docs: "https://github.com/cloudflare/mcp-server-cloudflare", interactive: true, oauthSupported: true, source: "official" as const },
   { id: "postgres", name: "PostgreSQL", mark: "PG", color: "#336791", category: "Data & analysis", description: "Inspect schemas and run explicitly approved database tools on a separate MCP server.", auth: "A separately secured PostgreSQL MCP deployment", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
   // Build-in plugins / skills
-  { id: "time", name: "Time & Schedule", mark: "🕐", color: "#6b7280", category: "Automation", description: "Cron-based task scheduling and automation.", auth: "Built-in", interactive: false, oauthSupported: false, source: "official" as const },
-  { id: "reminders", name: "Reminders", mark: "⏰", color: "#6b7280", category: "Automation", description: "Set and manage timed reminders and alerts.", auth: "Built-in", interactive: false, oauthSupported: false, source: "official" as const },
-  { id: "backup", name: "Auto-Backup", mark: "💾", color: "#6b7280", category: "Automation", description: "Scheduled project backups and data protection.", auth: "Built-in", interactive: false, oauthSupported: false, source: "official" as const },
+  { id: "time", name: "Time & Schedule", mark: "🕐", color: "#6b7280", category: "Automation", description: "Cron-based task scheduling and automation.", auth: "Built-in", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  { id: "reminders", name: "Reminders", mark: "⏰", color: "#6b7280", category: "Automation", description: "Set and manage timed reminders and alerts.", auth: "Built-in", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  { id: "backup", name: "Auto-Backup", mark: "💾", color: "#6b7280", category: "Automation", description: "Scheduled project backups and data protection.", auth: "Built-in", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  // Speech & Audio
+  { id: "tts", name: "Text-to-Speech", mark: "S", color: "#8b5cf6", category: "Speech & Audio", description: "Convert text to speech with OpenAI, Azure, or ElevenLabs.", auth: "API Key", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  { id: "stt", name: "Speech-to-Text", mark: "T", color: "#8b5cf6", category: "Speech & Audio", description: "Transcribe audio to text with cloud providers.", auth: "API Key", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  { id: "audio-player", name: "Audio Player", mark: "P", color: "#8b5cf6", category: "Speech & Audio", description: "Play and manage audio files.", auth: "Built-in", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  // Image Generation
+  { id: "image-gen", name: "Image Generation", mark: "I", color: "#ec4899", category: "Image Generation", description: "Generate images with GPT-Image-1, Stable Diffusion, Flux, or MCP.", auth: "API Key", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
+  { id: "image-edit", name: "Image Editing", mark: "E", color: "#ec4899", category: "Image Generation", description: "Edit and refine existing images.", auth: "API Key", interactive: false, oauthSupported: false, docs: undefined, source: "official" as const },
 ] as const;
 
 export type CatalogEntry = (typeof CONNECTOR_CATALOG)[number];

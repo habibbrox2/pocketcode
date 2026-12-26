@@ -1,6 +1,12 @@
 import type { AppPreferences } from "./app-preferences";
 
-export type ProviderProtocol = "anthropic" | "openai";
+export type ProviderProtocol = "anthropic" | "openai" | "elevenlabs";
+
+export type TtsEngine = "native" | "elevenlabs" | "openai" | "azure";
+
+export type ImageGenerationEngine = "gpt-image-1" | "stable-diffusion" | "flux" | "mcp";
+
+export type SpeechRecognitionEngine = "browser" | "capacitor";
 
 export type AttachmentDTO = {
   name: string;
@@ -47,6 +53,30 @@ export type AutomationScheduleDTO = {
   isActive: boolean;
   projectId: string | null;
   connectorId: string | null;
+};
+
+export type TtsOptions = {
+  engine: TtsEngine;
+  voiceId?: string;
+  language?: string;
+  pitch?: number;
+  rate?: number;
+};
+
+export type SttOptions = {
+  engine: SpeechRecognitionEngine;
+  language?: string;
+};
+
+export type ImageGenerationRequest = {
+  engine: ImageGenerationEngine;
+  prompt: string;
+  negativePrompt?: string;
+  width?: number;
+  height?: number;
+  strength?: number; // for image-to-image
+  seed?: number;
+  referenceImage?: string; // base64 reference image for image-to-image
 };
 
 export type McpServerDTO = {
