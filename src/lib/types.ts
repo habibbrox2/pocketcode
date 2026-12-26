@@ -8,6 +8,26 @@ export type ImageGenerationEngine = "gpt-image-1" | "stable-diffusion" | "flux" 
 
 export type SpeechRecognitionEngine = "browser" | "capacitor";
 
+export type DoraiRunStatus = "pending" | "running" | "completed" | "failed" | "awaiting_approval" | "cancelled";
+
+export type DoraiRuntimeConfig = {
+  defaultProtocol: ProviderProtocol;
+  enableSTT: boolean;
+  enableTTS: boolean;
+  enableAutomation: boolean;
+  maxConcurrentRuns: number;
+  runTimeoutMs: number;
+};
+
+export type DoraiRuntimeStatus = {
+  active: boolean;
+  runningRuns: number;
+  totalCompleted: number;
+  totalFailed: number;
+  activeSchedules: number;
+  availableConnectors: string[];
+};
+
 export type AttachmentDTO = {
   name: string;
   mime: string;
