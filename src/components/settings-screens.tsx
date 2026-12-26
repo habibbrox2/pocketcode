@@ -12,8 +12,11 @@ import type { AppPreferences } from "@/lib/app-preferences";
 import { apiFetch, getApiBase, parseApiResponse, readJsonBody } from "@/lib/api-client";
 import { Capacitor } from "@capacitor/core";
 import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
+import { deviceBackupAvailable } from "@/lib/device-backup";
+import { hasActiveRunInWorkspace } from "@/lib/device-backup-flow";
 import type { BootstrapDTO, MemoryDTO } from "@/lib/types";
 import { NativeCard, NativeEmpty, NativeRow, NativeSectionLabel, NativeSheet, ScreenHeader, type MobileScreen } from "./screen-ui";
+import { DeviceBackupCard } from "./device-backup";
 import { VideoRecorder } from "./video-recorder";
 
 export type ScreenProps = {
@@ -33,7 +36,7 @@ const links: Array<{ screen: MobileScreen; title: string; description: string; i
   { screen: "voice", title: "Voice and dictation", description: "Speech presets, language, speed, and approvals", icon: AudioLines },
   { screen: "connectors", title: "Connectors", description: "Discover and operate custom MCP services", icon: Network },
   { screen: "projects", title: "Projects", description: "Create, pin, search, and open workspaces", icon: Files },
-  { screen: "app", title: "App", description: "Default tab, haptics, full screen, and app lock", icon: Smartphone },
+  { screen: "app", title: "App", description: "Haptics, full screen, and app lock", icon: Smartphone },
   { screen: "privacy", title: "Privacy", description: "Context history, region metadata, and stored sessions", icon: ShieldCheck },
   { screen: "sharing", title: "Sharing", description: "Export or share the real session journal", icon: Share2 },
   { screen: "licenses", title: "Licenses", description: "Open-source software used by Pocket Harness", icon: BookOpen },
@@ -64,7 +67,7 @@ export function AppScreen(props: ScreenProps) {
   useEffect(() => { setNativeAvailable(Capacitor.isNativePlatform()); }, []);
   return <><ScreenHeader title="App" onBack={props.onBack} /><div className="native-screen-scroll">
     <NativeSectionLabel>Startup and feedback</NativeSectionLabel>
-    <NativeCard><label className="native-select-row"><span>Default tab</span><select value={p.defaultTab} onChange={(event) => props.onPreference({ defaultTab: event.target.value as AppPreferences["defaultTab"] })}><option value="chat">Chat</option><option value="projects">Projects</option><option value="files">Code</option><option value="runs">Runs</option></select></label><NativeRow title="Haptic feedback" description="Vibrate on native navigation and approval actions" toggle={{ checked: p.haptics, onChange: (value) => props.onPreference({ haptics: value }) }} /><NativeRow title="Always full screen in chats and sessions" description="Hides the bottom tab bar. The More menu still opens every section." toggle={{ checked: p.fullScreen, onChange: (value) => props.onPreference({ fullScreen: value }) }} /></NativeCard>
+    <NativeCard><NativeRow title="Haptic feedback" description="Vibrate on native navigation and approval actions" toggle={{ checked: p.haptics, onChange: (value) => props.onPreference({ haptics: value }) }} /><NativeRow title="Always full screen in chats and sessions" description="Hides the bottom tab bar. The More menu still opens every section." toggle={{ checked: p.fullScreen, onChange: (value) => props.onPreference({ fullScreen: value }) }} /></NativeCard>
     <NativeSectionLabel>Security</NativeSectionLabel>
     <NativeCard><NativeRow icon={<LockKeyhole size={21} />} title="App lock" description={nativeAvailable ? "Require Android biometric or device credential authentication on launch and resume" : "Available in the Android shell. Browser preview cannot invoke device unlock."} toggle={{ checked: p.appLock, disabled: !nativeAvailable, onChange: (value) => props.onPreference({ appLock: value }) }} /></NativeCard>
     <NativeSectionLabel>Native integration</NativeSectionLabel>
@@ -181,6 +184,7 @@ export function PrivacyScreen(props: ScreenProps) {
   const [confirming, setConfirming] = useState(false);
   const [phrase, setPhrase] = useState("");
   const [busy, setBusy] = useState(false);
+  const hasActiveRun = hasActiveRunInWorkspace(props.data);
   const clear = async () => {
     setBusy(true);
     try { const result = await parseApiResponse<{ workspace: BootstrapDTO }>(await apiFetch("/api/sessions/clear", { method: "DELETE" })); props.onWorkspace(result.workspace); setConfirming(false); setPhrase(""); props.notify("Stored sessions and run journals deleted"); }
@@ -197,6 +201,7 @@ export function PrivacyScreen(props: ScreenProps) {
     <div className="native-footnote"><Mic2 size={17} /><p>Dictation uses the speech service exposed by your browser or Android WebView. Pocket Harness does not upload audio to its database or use recordings for training.</p></div>
     <NativeCard><NativeRow title="Sharing and exports" description="Export or use the native share sheet on demand" onClick={() => props.onNavigate("sharing")} /></NativeCard>
     <NativeSectionLabel>Stored sessions</NativeSectionLabel><NativeCard><NativeRow danger title="Delete all stored sessions" description={`Permanently delete ${props.data.sessions.length} sessions, messages, runs, and approval history. Projects and providers remain.`} onClick={() => setConfirming(true)} /></NativeCard>
+    {deviceBackupAvailable() && <><NativeSectionLabel>Device backup</NativeSectionLabel><DeviceBackupCard notify={props.notify} hasActiveRun={hasActiveRun} /></>}
     <NativeSheet open={confirming} title="Delete every session?" onClose={() => setConfirming(false)}><p className="native-sheet-copy">This cannot be undone. Type <strong>DELETE</strong> to confirm. Active runs must be resolved first.</p><input className="native-text-input" value={phrase} onChange={(event) => setPhrase(event.target.value)} placeholder="DELETE" autoCapitalize="characters" aria-label="Type DELETE to confirm" /><button className="native-danger-solid" disabled={phrase !== "DELETE" || busy} onClick={clear}>{busy ? <LoaderCircle className="spin" size={17} /> : <Trash2 size={17} />} Delete sessions permanently</button></NativeSheet>
   </div></>;
 }

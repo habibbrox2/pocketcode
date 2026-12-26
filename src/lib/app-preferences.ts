@@ -1,5 +1,4 @@
 export type AppPreferences = {
-  defaultTab: "chat" | "projects" | "files" | "runs";
   haptics: boolean;
   fullScreen: boolean;
   appLock: boolean;
@@ -27,7 +26,6 @@ export type AppPreferences = {
 };
 
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
-  defaultTab: "chat",
   haptics: true,
   fullScreen: false,
   appLock: false,
@@ -62,7 +60,6 @@ export function sanitizePreferences(input: Record<string, unknown>, current: App
     "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory",
   ] as const;
   for (const key of booleanKeys) if (typeof input[key] === "boolean") next[key] = input[key];
-  if (["chat", "projects", "files", "runs"].includes(String(input.defaultTab))) next.defaultTab = input.defaultTab as AppPreferences["defaultTab"];
   if (["auto", "on_demand", "always"].includes(String(input.toolAccess))) next.toolAccess = input.toolAccess as AppPreferences["toolAccess"];
   if (["rounded", "buttery", "airy", "classy", "grounded"].includes(String(input.voicePreset))) next.voicePreset = input.voicePreset as AppPreferences["voicePreset"];
   if (typeof input.voiceLanguage === "string" && /^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(input.voiceLanguage)) next.voiceLanguage = input.voiceLanguage;

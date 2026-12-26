@@ -1,5 +1,6 @@
 package app.pocketharness.claude.local
 
+import app.pocketharness.claude.backup.BackupRuntime
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -301,6 +302,7 @@ class LocalAgentEngine(private val store: LocalStore) {
     }
 
     suspend fun startRun(sessionId: String, prompt: String, attachments: JsonArray? = null): JsonObject {
+        BackupRuntime.assertNotMaintaining()
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) throw IllegalArgumentException("Enter a task before starting a run.")
         if (cleanPrompt.length > 20_000) throw IllegalArgumentException("Keep a single task under 20,000 characters.")
@@ -508,6 +510,7 @@ class LocalAgentEngine(private val store: LocalStore) {
     }
 
     suspend fun resolveActions(runId: String, decisions: JsonObject): JsonObject {
+        BackupRuntime.assertNotMaintaining()
         val run = store.get("run", runId) ?: throw IllegalArgumentException("Run not found.")
         if (run.str("status") != "awaiting_approval") throw IllegalArgumentException("This run is not waiting for approval.")
         val session = store.get("session", run.str("sessionId")) ?: throw IllegalArgumentException("Session not found.")

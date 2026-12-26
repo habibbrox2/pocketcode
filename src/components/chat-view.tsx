@@ -44,12 +44,16 @@ import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/li
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
 import { VideoRecorder } from "./video-recorder";
 import type { ChatSelection } from "@/lib/chat-selection";
-
-const suggestions = [
-  { label: "Audit approval flow", prompt: "Audit src/domain/approval.ts and the tool registry. Explain any state-transition risks, then propose a focused fix if one is needed." },
-  { label: "Harden provider URLs", prompt: "Inspect src/providers/messages.ts. Check endpoint normalization and credential handling, make a narrowly scoped improvement, and run the available checks." },
-  { label: "Review Android manifest", prompt: "Review the Android manifest and MainActivity for security and lifecycle concerns. Ground your findings in the actual files; do not claim to run an emulator." },
-];
+import { buildChatSuggestions } from "@/lib/chat-suggestions";
+import {
+  EMPTY_SUGGESTION_USAGE,
+  addClickUsage,
+  addPromptUsage,
+  loadSuggestionUsage,
+  mergeSuggestionUsage,
+  saveSuggestionUsage,
+  type SuggestionUsage,
+} from "@/lib/suggestion-usage";
 
 function ToolIcon({ name }: { name: string }) {
   if (name.includes("search")) return <Search size={15} />;
@@ -202,6 +206,10 @@ export function ChatView({
 }) {
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<AttachmentDTO[]>([]);
+  const [suggestionUsage, setSuggestionUsage] = useState<SuggestionUsage>(EMPTY_SUGGESTION_USAGE);
+  const usageRef = useRef(suggestionUsage);
+  const usageLoadPendingRef = useRef(true);
+  const usageDirtyRef = useRef(false);
   const [attachmentMenu, setAttachmentMenu] = useState(false);
   const [model, setModel] = useState(provider?.model ?? session.model ?? "");
   const [models, setModels] = useState<string[]>([]);
@@ -222,15 +230,85 @@ export function ChatView({
   const messages = useMemo(() => session.messages ?? [], [session.messages]);
   const pending = session.pendingActions ?? [];
   const latestRun = session.runs?.[0];
+  const chatSuggestions = useMemo(
+    () => buildChatSuggestions({ project, session, usage: suggestionUsage }),
+    [project, session, suggestionUsage],
+  );
+
+  useEffect(() => {
+    usageRef.current = suggestionUsage;
+  }, [suggestionUsage]);
+
+  useEffect(() => {
+    let cancelled = false;
+    usageLoadPendingRef.current = true;
+    void loadSuggestionUsage()
+      .then((loaded) => {
+        if (cancelled) return;
+        usageLoadPendingRef.current = false;
+        const dirty = usageDirtyRef.current;
+        usageDirtyRef.current = false;
+        const next = dirty ? mergeSuggestionUsage(loaded, usageRef.current) : loaded;
+        usageRef.current = next;
+        setSuggestionUsage(next);
+        if (dirty) void saveSuggestionUsage(next).catch(() => undefined);
+      })
+      .catch(() => {
+        if (!cancelled) usageLoadPendingRef.current = false;
+      });
+    return () => { cancelled = true; };
+  }, [project.id]);
 
   useEffect(() => {
     const node = scrollRef.current;
     if (node) node.scrollTo({ top: node.scrollHeight, behavior: busy ? "smooth" : "auto" });
   }, [messages.length, busy, pending.length]);
 
+  const persistSuggestionUsage = (next: SuggestionUsage) => {
+    // Avoid overwriting stored history before the initial per-project load resolves.
+    if (usageLoadPendingRef.current) return;
+    void saveSuggestionUsage(next).catch(() => undefined);
+  };
+
+  const recordPromptUsage = (text: string) => {
+    try {
+      const next = addPromptUsage(usageRef.current, {
+        text,
+        projectId: project.id,
+        at: new Date().toISOString(),
+      });
+      if (next === usageRef.current) return;
+      usageDirtyRef.current = true;
+      usageRef.current = next;
+      setSuggestionUsage(next);
+      persistSuggestionUsage(next);
+    } catch {
+      // Suggestion usage is best-effort and must never block sending.
+    }
+  };
+
+  const recordClickUsage = (label: string, prompt: string) => {
+    try {
+      const next = addClickUsage(usageRef.current, {
+        label,
+        prompt,
+        projectId: project.id,
+        at: new Date().toISOString(),
+      });
+      if (next === usageRef.current) return;
+      usageDirtyRef.current = true;
+      usageRef.current = next;
+      setSuggestionUsage(next);
+      persistSuggestionUsage(next);
+    } catch {
+      // Suggestion usage is best-effort and must never block clicking a suggestion.
+    }
+  };
+
   const submit = () => {
     const clean = draft.trim();
     if (!clean || busy || !provider || pending.length) return;
+    recordPromptUsage(clean);
     onSend(clean, attachments, selection?.mode ?? "fast");
     setDraft(""); setAttachments([]);
   };
@@ -399,10 +477,13 @@ export function ChatView({
             </button>
           ) : (
             <div className="suggestion-list">
-              {suggestions.map((suggestion, index) => (
+              {chatSuggestions.map((suggestion, index) => (
                 <button
-                  key={suggestion.label}
-                  onClick={() => setDraft(suggestion.prompt)}
+                  key={`${suggestion.label}-${index}`}
+                  onClick={() => {
+                    setDraft(suggestion.prompt);
+                    recordClickUsage(suggestion.label, suggestion.prompt);
+                  }}
                   aria-label={`Suggestion ${index + 1}: ${suggestion.label}`}
                 >
                   <span>0{index + 1}</span>

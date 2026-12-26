@@ -40,7 +40,8 @@ import { MobileScreenHost } from "./mobile-screen-host";
 import type { MobileScreen } from "./screen-ui";
 import type { AppPreferences } from "@/lib/app-preferences";
 import { NativeAppLock } from "@/lib/native-app-lock";
-import { defaultModelForProvider, loadChatSelection, saveChatSelection, type ChatSelection } from "@/lib/chat-selection";
+import { DEFAULT_CHAT_SELECTION, defaultModelForProvider, loadChatSelection, saveChatSelection, shouldPersistChatSelection, type ChatSelection } from "@/lib/chat-selection";
+import { BackupSetupPrompt, RestoreBackupAction } from "./device-backup";
 
 type Tab = "chat" | "files" | "runs" | "settings";
 
@@ -61,7 +62,8 @@ export function Workspace() {
   const [editingProvider, setEditingProvider] = useState<ProviderDTO | null>(null);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [providerMenuOpen, setProviderMenuOpen] = useState(false);
-  const [chatSelection, setChatSelection] = useState<ChatSelection>(() => loadChatSelection());
+  const [chatSelection, setChatSelection] = useState<ChatSelection>(() => ({ ...DEFAULT_CHAT_SELECTION }));
+  const [chatSelectionLoaded, setChatSelectionLoaded] = useState(false);
   const [screenStack, setScreenStack] = useState<MobileScreen[]>([]);
   const [locked, setLocked] = useState(false);
   const [lockBusy, setLockBusy] = useState(false);
@@ -70,8 +72,7 @@ export function Workspace() {
   const [firstProjectName, setFirstProjectName] = useState("");
   const [firstProjectDescription, setFirstProjectDescription] = useState("");
   const [creatingFirstProject, setCreatingFirstProject] = useState(false);
-  const hasStoredTab = useRef(false);
-  const appliedDefaultTab = useRef(false);
+  const appliedStartup = useRef(false);
   const session = data?.activeSession ?? null;
   const project = data?.projects.find((item) => item.id === session?.projectId) ?? data?.projects[0];
   const provider = data?.providers.find((item) => item.id === session?.providerId);
@@ -110,12 +111,13 @@ export function Workspace() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([readWorkspacePreferences(), readServerUrl()]).then(([preferences, storedServer]) => {
+    Promise.all([readWorkspacePreferences(), readServerUrl(), loadChatSelection()]).then(([preferences, storedServer, loadedSelection]) => {
       if (cancelled) return;
+      setChatSelection(loadedSelection);
+      setChatSelectionLoaded(true);
       const embeddedLocal = isEmbeddedLocalOrigin();
       if (embeddedLocal) setApiBase("");
       else if (storedServer) setApiBase(storedServer);
-      if (preferences.tab) { hasStoredTab.current = true; setTab(preferences.tab); }
       if (preferences.selectedPath) setSelectedPath(preferences.selectedPath);
       const nativePlatform = Capacitor.isNativePlatform();
       if (!embeddedLocal && nativePlatform && getApiBase() && !getApiBase().startsWith("https://") && !isLoopbackApiBase(getApiBase())) setApiBase("");
@@ -129,12 +131,8 @@ export function Workspace() {
     return () => { cancelled = true; };
   }, []);
   useEffect(() => {
-    if (!data || initialLoading || appliedDefaultTab.current) return;
-    appliedDefaultTab.current = true;
-    if (!hasStoredTab.current) {
-      if (data.preferences.defaultTab === "projects") openScreen("projects", true);
-      else if (data.preferences.defaultTab !== "chat") setTab(data.preferences.defaultTab);
-    }
+    if (!data || initialLoading || appliedStartup.current) return;
+    appliedStartup.current = true;
     if (Capacitor.isNativePlatform() && data.preferences.appLock) setLocked(true);
   }, [data, initialLoading]);
   useEffect(() => {
@@ -142,8 +140,8 @@ export function Workspace() {
   }, [data?.providers.length]);
   useEffect(() => {
     if (!session?.id || initialLoading) return;
-    writeWorkspacePreferences({ sessionId: session.id, tab, selectedPath: selectedPath ?? undefined });
-  }, [session?.id, tab, selectedPath, initialLoading]);
+    writeWorkspacePreferences({ sessionId: session.id, selectedPath: selectedPath ?? undefined });
+  }, [session?.id, selectedPath, initialLoading]);
 
   useEffect(() => {
     if ((!busy && session?.status !== "running") || !session?.id) return;
@@ -295,7 +293,10 @@ export function Workspace() {
 
   // Single source of truth for chat header/composer pickers: {provider, model, mode, context, sessionId}.
   // Provider/model/session mirror server state; mode/context persist locally and across app restarts.
-  useEffect(() => { saveChatSelection(chatSelection); }, [chatSelection]);
+  useEffect(() => {
+    if (!shouldPersistChatSelection(chatSelectionLoaded)) return;
+    void saveChatSelection(chatSelection);
+  }, [chatSelection, chatSelectionLoaded]);
 
   useEffect(() => {
     setChatSelection((current) => {
@@ -425,6 +426,7 @@ export function Workspace() {
           finally { setCreatingFirstProject(false); }
         }}>{creatingFirstProject ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create project</button>
         <button className="button button-ghost" onClick={() => { setEditingProvider(data.providers.find((item) => item.isActive) ?? null); setProviderOpen(true); }}><KeyRound size={15} /> {data.providers.length ? "Edit AI provider" : "Connect AI provider"}</button>
+        <RestoreBackupAction notify={notify} />
       </div>
       <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
       {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.message}</div>}
@@ -460,6 +462,7 @@ export function Workspace() {
         </main>
         <aside className="workspace-right"><button className="app-screens-link" onClick={() => openScreen("more", true)}><Menu size={14} /> All app screens <ChevronRight size={13} /></button><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} /></aside>
       </div>
+      {!locked && !providerOpen && <BackupSetupPrompt notify={notify} shouldOffer={Boolean(data.projects.length || data.providers.length)} />}
       <nav className="mobile-bottom-nav">{(["chat", "projects", "files", "runs", "more"] as const).map((item) => <button key={item} className={(item === tab || (item === "projects" && activeScreen === "projects") || (item === "more" && activeScreen && activeScreen !== "projects")) ? "active" : ""} onClick={() => item === "projects" || item === "more" ? openScreen(item, true) : changeTab(item)}>{item === "chat" ? <MessageSquare size={19} /> : item === "projects" ? <FolderGit2 size={19} /> : item === "files" ? <Files size={19} /> : item === "runs" ? <Activity size={19} /> : <Menu size={19} />}<span>{item === "files" ? "Code" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i /> : null}</button>)}</nav>
       <div className={`session-drawer-layer ${sessionsOpen ? "is-open" : ""}`} aria-hidden={!sessionsOpen}><button className="modal-scrim" onClick={() => setSessionsOpen(false)} aria-label="Close sessions" /><aside className="session-drawer"><header><div><span className="eyebrow">{project.name}</span><h2>Your sessions</h2></div><button className="icon-button" onClick={() => setSessionsOpen(false)} aria-label="Close sessions"><X size={18} /></button></header>{sessionList}<button className="button button-primary full-button" onClick={newSession}><Plus size={16} /> New session</button></aside></div>
       {activeScreen && <MobileScreenHost screen={activeScreen} data={data} onBack={closeScreen} onNavigate={openScreen} onPreference={updatePreferences} onWorkspace={(workspace) => { applyWorkspace(workspace); if (activeScreen === "projects" && workspace.activeSession?.projectId !== session.projectId) { setScreenStack([]); setTab("chat"); } }} onOpenProvider={openAddProvider} onChangeServer={() => setServerSetupOpen(true)} notify={notify} />}

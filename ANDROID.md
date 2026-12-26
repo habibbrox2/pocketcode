@@ -11,6 +11,20 @@ The production APK bundles the interface and runs a native Kotlin **Ktor** local
 - **CodeSandbox:** the Next.js backend includes the approval-gated CodeSandbox sandbox tool (`CSB_API_KEY` required). The embedded Kotlin server currently keeps CodeSandbox disabled.
 - **Live reload:** set `CAPACITOR_SERVER_URL=https://your-host/workspace` before `npx cap sync android` to bypass the local server for development.
 
+## Device backup and restore
+
+The Android runtime app can persist its local data in a **passphrase-encrypted snapshot** (AES-256-GCM, PBKDF2-derived key) stored in a user-selected SAF folder — recommended `Documents/PocketCode`. The snapshot covers projects, files, providers (including API keys), connectors (including tokens), sessions, runs, messages, tool actions, memories, preferences, and device client preferences. Because it lives outside app-private storage, it survives uninstall/reinstall and OS **Clear data**. After a reinstall or OS Clear data, persisted SAF permissions and the Android Keystore key are gone, so restore requires re-picking the backup folder and entering the passphrase.
+
+- **In-app controls (Privacy → Device backup):** Set up backup (folder picker + passphrase, at least 8 characters), Back up now, Restore, Delete backup, and Clear all data.
+- **Automatic backups:** While backup is enabled, changes are saved automatically to the snapshot (debounced) and the last-backup time is shown; if a backup fails, the last error is shown.
+- **Size limit:** Snapshots larger than 25 MiB are rejected with "Backup too large." and the previous snapshot is kept intact.
+- **Secrets:** Provider API keys and connector tokens are included only inside the encrypted snapshot and are re-encrypted with the restoring install's Keystore key on restore. The passphrase is never stored in the snapshot.
+
+### Platform boundary for erasing data
+
+- **OS Settings → Clear data** wipes all app-private data and revokes the app's SAF folder permission, but it **cannot** delete the snapshot file in the external folder — the file remains and can still be restored later by re-picking the folder and entering the passphrase. Fresh install after uninstall looks identical to the app (both are empty private state).
+- **In-app Privacy → Device backup → Clear all data** attempts to delete the external snapshot first. If folder deletion fails (permission revoked or provider error), it aborts with "Could not delete the device backup, so nothing was cleared." and reports that the backup may remain. Only an explicit **"Clear device data only (backup file remains)"** fallback proceeds, and it truthfully reports that the external backup file remains and can still be restored.
+
 ## Live reload on emulator
 
 For development you can bypass the bundled shell and load the remote site directly:
