@@ -91,8 +91,9 @@ private suspend fun buildBootstrap(store: LocalStore, engine: LocalAgentEngine, 
     val projectRows = store.list("project").sortedBy { it.str("createdAt") }
     val fileRows = store.list("file")
     var sessionRows = store.list("session").sortedByDescending { it.str("updatedAt") }.take(40)
-    if (sessionRows.isEmpty() && projectRows.isNotEmpty()) {
-        val created = engine.createSession(projectRows.first().str("id"), providers.firstOrNull { it.bool("isActive") }?.str("id"))
+    if (sessionRows.isEmpty()) {
+        val projectId = projectRows.firstOrNull()?.str("id").orEmpty()
+        val created = engine.createSession(projectId, providers.firstOrNull { it.bool("isActive") }?.str("id"))
         sessionRows = listOf(created)
     }
     val activeRow = sessionRows.firstOrNull { it.str("id") == requestedSessionId } ?: sessionRows.firstOrNull()
@@ -230,8 +231,11 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
             post {
                 api(call) {
                     val body = call.bodyObject()
-                    val projectId = bodyString(body, "projectId", 80)
-                    val session = engine.createSession(projectId, body.strOrNull("providerId"))
+                    val projectId = body.strOrNull("projectId")?.trim().orEmpty()
+                    if (projectId.isNotEmpty() && store.get("project", projectId) == null) {
+                        throw IllegalArgumentException("Project not found.")
+                    }
+                    val session = engine.createSession(projectId, body.strOrNull("providerId")?.takeIf { it.isNotBlank() })
                     buildJsonObject {
                         put("sessionId", session.str("id"))
                         put("workspace", buildBootstrap(store, engine, session.str("id")))

@@ -198,7 +198,7 @@ export function ChatView({
   onSelectionChange?: (partial: Partial<ChatSelection>) => void;
   projects?: ProjectDTO[];
   onSelectContext?: (projectId: string) => void | Promise<void>;
-  project: ProjectDTO;
+  project?: ProjectDTO;
   preferences: AppPreferences;
   notify: (message: string, error?: boolean) => void;
   onOpenScreen: (screen: MobileScreen) => void;
@@ -230,6 +230,7 @@ export function ChatView({
   const messages = useMemo(() => session.messages ?? [], [session.messages]);
   const pending = session.pendingActions ?? [];
   const latestRun = session.runs?.[0];
+  const projectId = project?.id ?? "";
   const chatSuggestions = useMemo(
     () => buildChatSuggestions({ project, session, usage: suggestionUsage }),
     [project, session, suggestionUsage],
@@ -257,7 +258,7 @@ export function ChatView({
         if (!cancelled) usageLoadPendingRef.current = false;
       });
     return () => { cancelled = true; };
-  }, [project.id]);
+  }, [project?.id]);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -274,7 +275,7 @@ export function ChatView({
     try {
       const next = addPromptUsage(usageRef.current, {
         text,
-        projectId: project.id,
+        projectId,
         at: new Date().toISOString(),
       });
       if (next === usageRef.current) return;
@@ -292,7 +293,7 @@ export function ChatView({
       const next = addClickUsage(usageRef.current, {
         label,
         prompt,
-        projectId: project.id,
+        projectId,
         at: new Date().toISOString(),
       });
       if (next === usageRef.current) return;
@@ -439,6 +440,7 @@ export function ChatView({
   };
 
   const insertProjectFile = (path: string) => {
+    if (!project) return;
     const file = project.files.find((item) => item.path === path); if (!file) return;
     setDraft((current) => `${current}${current ? "\n\n" : ""}<project-file path="${file.path}">\n${file.content}\n</project-file>\n`);
     setProjectPicker(false); setAttachmentMenu(false);
@@ -456,8 +458,12 @@ export function ChatView({
         </div>
         <button type="button" className={`chat-mode-pill${mode === "reasoning" ? " active" : ""}`} onClick={toggleMode} disabled={busy} aria-pressed={mode === "reasoning"} aria-label={`Mode: ${mode === "fast" ? "Fast" : "Reasoning"}. Tap to switch between Fast and Reasoning`}>{mode === "fast" ? "Fast" : "Reasoning"}</button>
         <div className="chat-control-wrap chat-control-context">
-          <button type="button" className="chat-control-button" onClick={() => setOpenMenu(isContextPickerOpen ? null : "context")} disabled={busy} aria-haspopup="true" aria-expanded={isContextPickerOpen} aria-label={`Context: ${project.name}. Tap to switch context`}><span>Context: {project.name}</span><ChevronDown size={14} /></button>
-          {isContextPickerOpen && <div className="model-picker-menu chat-control-menu context-picker-menu" aria-label="Select context">{(projects?.length ? projects : [project]).map((item) => <button key={item.id} type="button" aria-current={item.id === project.id ? "true" : undefined} aria-label={`Select context ${item.name}`} className={item.id === project.id ? "active" : ""} onClick={async () => { setOpenMenu(null); if (item.id !== project.id) await onSelectContext?.(item.id); }}><span>{item.name}</span>{item.id === project.id && <Check size={14} />}</button>)}</div>}
+          <button type="button" className="chat-control-button" onClick={() => setOpenMenu(isContextPickerOpen ? null : "context")} disabled={busy} aria-haspopup="true" aria-expanded={isContextPickerOpen} aria-label={`Context: ${project?.name ?? "No project"}. Tap to switch context`}><span>Context: {project?.name ?? "No project"}</span><ChevronDown size={14} /></button>
+          {isContextPickerOpen && <div className="model-picker-menu chat-control-menu context-picker-menu" aria-label="Select context">
+            {(projects?.length ? projects : project ? [project] : []).map((item) => <button key={item.id} type="button" aria-current={item.id === project?.id ? "true" : undefined} aria-label={`Select context ${item.name}`} className={item.id === project?.id ? "active" : ""} onClick={async () => { setOpenMenu(null); if (item.id !== project?.id) await onSelectContext?.(item.id); }}><span>{item.name}</span>{item.id === project?.id && <Check size={14} />}</button>)}
+            {!projects?.length && !project && <div className="model-picker-status">No projects yet</div>}
+            <button type="button" aria-label="Create or manage projects" onClick={() => { setOpenMenu(null); onOpenScreen("projects"); }}><Plus size={14} /><span>{projects?.length ? "Manage projects" : "Create a project"}</span></button>
+          </div>}
         </div>
       </div>
       <div className="message-scroll" ref={scrollRef}>
@@ -465,7 +471,7 @@ export function ChatView({
           <div className="empty-orbit"><Bot size={28} /><span /><span /></div>
           <span className="eyebrow">GROUNDED FROM THE FIRST CALL</span>
           <h2>What should we<br />work through?</h2>
-          <p>The agent can inspect and change <strong>claude-android</strong>. Every edit pauses here for your review.</p>
+          <p>{project ? <>The agent can inspect and change <strong>{project.name}</strong>. Every edit pauses here for your review.</> : <>Chat freely with your model. Open or create a project when you want the agent to inspect and edit files.</>}</p>
           {!provider ? (
             <button className="connect-empty" onClick={onOpenProvider} aria-label="Connect a model to begin">
               <KeyRound size={18} />
@@ -527,8 +533,8 @@ export function ChatView({
       </div>
       {pending.length ? <ApprovalDock actions={pending} busy={busy} onResolve={onResolve} preferences={preferences} notify={notify} /> : <div className="composer-wrap">
         <div className={`composer ${busy ? "is-busy" : ""}`}>
-          {attachmentMenu && <div className="attachment-menu"><button onClick={() => textInput.current?.click()}><FileUp size={17} /><span>Upload text</span></button><button onClick={() => photoInput.current?.click()}><ImagePlus size={17} /><span>Photos</span></button><button onClick={() => cameraInput.current?.click()}><Camera size={17} /><span>Camera</span></button><button onClick={() => setProjectPicker((value) => !value)}><Files size={17} /><span>Project file</span></button><button onClick={() => { setRecorderOpen(true); setAttachmentMenu(false); }}><Video size={17} /><span>Record video</span></button><button onClick={() => { onOpenScreen("connectors"); setAttachmentMenu(false); }}><Network size={17} /><span>Connectors</span></button><button onClick={() => onPreference({ webSearch: !preferences.webSearch })}><Globe2 size={17} /><span>Web search {preferences.webSearch ? "on" : "off"}</span></button><button onClick={() => onOpenScreen("memory")}><Bot size={17} /><span>Memory</span></button></div>}
-          {projectPicker && <div className="attachment-project-picker">{project.files.map((file) => <button key={file.id} onClick={() => insertProjectFile(file.path)}><FileCode2 size={13} />{file.path}<Plus size={12} /></button>)}</div>}
+          {attachmentMenu && <div className="attachment-menu"><button onClick={() => textInput.current?.click()}><FileUp size={17} /><span>Upload text</span></button><button onClick={() => photoInput.current?.click()}><ImagePlus size={17} /><span>Photos</span></button><button onClick={() => cameraInput.current?.click()}><Camera size={17} /><span>Camera</span></button>{project && <button onClick={() => setProjectPicker((value) => !value)}><Files size={17} /><span>Project file</span></button>}<button onClick={() => { setRecorderOpen(true); setAttachmentMenu(false); }}><Video size={17} /><span>Record video</span></button><button onClick={() => { onOpenScreen("connectors"); setAttachmentMenu(false); }}><Network size={17} /><span>Connectors</span></button><button onClick={() => onPreference({ webSearch: !preferences.webSearch })}><Globe2 size={17} /><span>Web search {preferences.webSearch ? "on" : "off"}</span></button><button onClick={() => onOpenScreen("memory")}><Bot size={17} /><span>Memory</span></button></div>}
+          {project && projectPicker && <div className="attachment-project-picker">{project.files.map((file) => <button key={file.id} onClick={() => insertProjectFile(file.path)}><FileCode2 size={13} />{file.path}<Plus size={12} /></button>)}</div>}
           {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}{attachments.length > 1 && <button className="clear-attachments" onClick={() => setAttachments([])} aria-label="Clear all attachments">Clear all</button>}</div>}
           {speech.listening && <div className="dictation-status"><span className="dictation-pulse"><Mic2 size={14} /></span><span>Listening… speak naturally{preferences.liveTranscript ? "; interim words appear above" : ""}</span><button onClick={speech.stop}><Square size={12} /> Stop</button></div>}
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />

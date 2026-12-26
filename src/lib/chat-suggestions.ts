@@ -57,15 +57,16 @@ function dedupeKey(suggestion: ChatSuggestion): string {
 }
 
 export function buildChatSuggestions(input: {
-  project: ProjectDTO;
+  project?: ProjectDTO;
   session: SessionDTO;
   usage?: SuggestionUsage;
 }): ChatSuggestion[] {
   const { project, session } = input;
   const usage = input.usage ?? EMPTY_SUGGESTION_USAGE;
+  const projectId = project?.id ?? "";
 
-  const projectClicks = usage.clicks.filter((entry) => entry.projectId === project.id);
-  const projectPrompts = usage.prompts.filter((entry) => entry.projectId === project.id);
+  const projectClicks = usage.clicks.filter((entry) => entry.projectId === projectId);
+  const projectPrompts = usage.prompts.filter((entry) => entry.projectId === projectId);
 
   const candidates: ChatSuggestion[] = [];
 
@@ -90,10 +91,12 @@ export function buildChatSuggestions(input: {
     ...projectPrompts.map((entry) => entry.text),
   ].join(" ");
 
-  const focusFile = [...project.files].sort(
-    (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.path.localeCompare(b.path),
-  )[0];
-  if (focusFile) {
+  const focusFile = project
+    ? [...project.files].sort(
+        (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.path.localeCompare(b.path),
+      )[0]
+    : undefined;
+  if (project && focusFile) {
     const verb = intentVerb(recentText);
     candidates.push({
       label: `${verb} ${focusFile.path}`,
@@ -102,8 +105,8 @@ export function buildChatSuggestions(input: {
     });
   }
 
-  const description = project.description.trim();
-  if (description) {
+  const description = project?.description.trim() ?? "";
+  if (project && description) {
     candidates.push({
       label: `Plan next step for ${project.name}`,
       prompt: `Use this project description for "${project.name}": "${description.slice(0, 160)}". Propose the next focused task and list the files to inspect first.`,
@@ -115,7 +118,9 @@ export function buildChatSuggestions(input: {
   if (sessionTitle && sessionTitle.toLowerCase() !== "new session") {
     candidates.push({
       label: `Continue ${shorten(sessionTitle, 40)}`,
-      prompt: `Continue the work from session "${sessionTitle}" in project "${project.name}". Summarize what remains and propose the next concrete step.`,
+      prompt: project
+        ? `Continue the work from session "${sessionTitle}" in project "${project.name}". Summarize what remains and propose the next concrete step.`
+        : `Continue the work from session "${sessionTitle}". Summarize what remains and propose the next concrete step.`,
       source: "session",
     });
   }

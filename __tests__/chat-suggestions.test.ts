@@ -126,6 +126,32 @@ describe("buildChatSuggestions", () => {
     expect(fixes.map((suggestion) => suggestion.label)).toContain("Fix issues in src/app.ts");
   });
 
+  it("returns the three defaults when there is no project", () => {
+    const projectless: SessionDTO = { ...session, projectId: "" };
+    const suggestions = buildChatSuggestions({ session: projectless, usage: EMPTY_SUGGESTION_USAGE });
+    expect(suggestions).toHaveLength(3);
+    expect(suggestions.map(({ label, prompt }) => ({ label, prompt }))).toEqual(
+      DEFAULT_SUGGESTIONS.map(({ label, prompt }) => ({ label, prompt })),
+    );
+  });
+
+  it("uses projectless recent usage and a projectless session continuation", () => {
+    const projectless: SessionDTO = { ...session, projectId: "", title: "Refactor auth flow" };
+    const suggestions = buildChatSuggestions({
+      session: projectless,
+      usage: {
+        clicks: [],
+        prompts: [{ text: "Explain this error", projectId: "", at: "2026-02-01T00:00:00.000Z" }],
+      },
+    });
+    expect(suggestions).toHaveLength(3);
+    expect(suggestions[0]).toEqual({ label: "Again: Explain this error", prompt: "Explain this error", source: "recent" });
+    expect(suggestions[1].label).toBe("Continue Refactor auth flow");
+    expect(suggestions[1].prompt).not.toContain("project");
+    expect(suggestions[2].source).toBe("default");
+    expect(new Set(suggestions.map((suggestion) => suggestion.label)).size).toBe(3);
+  });
+
   it("always returns 3 unique suggestions", () => {
     const richProject: ProjectDTO = {
       ...project,

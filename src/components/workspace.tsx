@@ -42,6 +42,7 @@ import type { AppPreferences } from "@/lib/app-preferences";
 import { NativeAppLock } from "@/lib/native-app-lock";
 import { DEFAULT_CHAT_SELECTION, defaultModelForProvider, loadChatSelection, saveChatSelection, shouldPersistChatSelection, type ChatSelection } from "@/lib/chat-selection";
 import { BackupSetupPrompt, RestoreBackupAction } from "./device-backup";
+import { resolveActiveProject } from "@/lib/workspace-context";
 
 type Tab = "chat" | "files" | "runs" | "settings";
 
@@ -74,7 +75,7 @@ export function Workspace() {
   const [creatingFirstProject, setCreatingFirstProject] = useState(false);
   const appliedStartup = useRef(false);
   const session = data?.activeSession ?? null;
-  const project = data?.projects.find((item) => item.id === session?.projectId) ?? data?.projects[0];
+  const project = resolveActiveProject(data?.projects ?? [], session);
   const provider = data?.providers.find((item) => item.id === session?.providerId);
   const activeScreen = screenStack.at(-1) ?? null;
   const openScreen = (screen: MobileScreen, replace = false) => {
@@ -90,7 +91,7 @@ export function Workspace() {
 
   const applyWorkspace = (workspace: BootstrapDTO) => {
     setData(workspace);
-    const activeProject = workspace.projects.find((item) => item.id === workspace.activeSession?.projectId) ?? workspace.projects[0];
+    const activeProject = resolveActiveProject(workspace.projects, workspace.activeSession);
     setSelectedPath((current) => activeProject?.files.some((file) => file.path === current) ? current : activeProject?.files[0]?.path ?? null);
   };
 
@@ -304,7 +305,7 @@ export function Workspace() {
         ...current,
         providerId: provider?.id ?? current.providerId,
         model: provider ? defaultModelForProvider(provider) : current.model,
-        contextId: project?.id ?? current.contextId,
+        contextId: project?.id ?? "",
         sessionId: session?.id ?? current.sessionId,
       };
       return JSON.stringify(next) === JSON.stringify(current) ? current : next;
@@ -363,10 +364,13 @@ export function Workspace() {
   };
 
   const newSession = async () => {
-    if (!project) return;
     setBusy(true);
     try {
-      const result = await requestJSON("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, providerId: data?.providers.find((item) => item.isActive)?.id ?? provider?.id }) }) as { workspace: BootstrapDTO };
+      const payload: { projectId?: string; providerId?: string } = {
+        providerId: data?.providers.find((item) => item.isActive)?.id ?? provider?.id,
+      };
+      if (project) payload.projectId = project.id;
+      const result = await requestJSON("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }) as { workspace: BootstrapDTO };
       applyWorkspace(result.workspace); setSessionsOpen(false); setTab("chat"); notify("New session ready");
     } catch (error) { notify(error instanceof Error ? error.message : "Could not create session", true); }
     finally { setBusy(false); }
@@ -409,7 +413,7 @@ export function Workspace() {
   if (serverSetupOpen) return <ServerSetup title="Change Pocket Code server" currentUrl={getApiBase()} canCancel={Boolean(data)} onCancel={() => setServerSetupOpen(false)} onConnected={serverConnected} />;
   if (initialLoading && !data) return <div className="workspace-loading"><div className="loading-brand"><span className="brand-mark">P<span /></span><strong>POCKET HARNESS</strong></div><div className="loading-line"><span /></div><p>Opening persistent workspace…</p></div>;
   if (fatalError && !data) return <div className="workspace-fatal"><CircleAlert size={30} /><h1>Workspace unavailable</h1><p>{fatalError}</p>{getApiBase() && <small>Server: {getApiBase()}</small>}<button className="button button-primary" onClick={() => load()}><RefreshCw size={16} /> Retry connection</button><button className="button button-ghost" onClick={() => setServerSetupOpen(true)}><Settings2 size={16} /> Change server URL</button><Link href="/">Return to overview</Link></div>;
-  if (data && !project) return (
+  if (data && !session && !project) return (
     <div className="workspace-empty">
       <div className="workspace-empty-card">
         <span className="brand-mark">P<span /></span>
@@ -432,7 +436,7 @@ export function Workspace() {
       {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.message}</div>}
     </div>
   );
-  if (!data || !session || !project) return null;
+  if (!data || !session) return null;
 
   const sessionList = <div className="session-list">{data.sessions.map((item) => <div key={item.id} className={`session-item ${item.id === session.id ? "active" : ""}`}><button onClick={() => { load(item.id); setSessionsOpen(false); setTab("chat"); }}><span className="session-icon"><MessageSquare size={14} /></span><span><strong>{item.title}</strong><small>{item.model || "No provider"} · {new Date(item.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</small></span>{item.status !== "idle" ? <LoaderCircle className="spin" size={13} /> : item.id === session.id ? <ChevronRight size={14} /> : null}</button>{item.id === session.id && data.sessions.length > 1 && <button className="session-delete" onClick={() => removeSession(item.id)} aria-label={`Delete session: ${item.title}`}><Trash2 size={12} /></button>}</div>)}</div>;
 
@@ -441,21 +445,21 @@ export function Workspace() {
       <header className="app-header">
         <div className="app-brand"><Link href="/" className="brand" aria-label="Back to overview"><span className="brand-mark">P<span /></span><span>POCKET<br />HARNESS</span></Link><span className="unofficial-badge">UNOFFICIAL</span></div>
         <button className="mobile-session-button" onClick={() => setSessionsOpen(true)} aria-label={`Switch session, current: ${session.title}`}><MessageSquare size={16} /><span>{session.title}</span><ChevronDown size={14} /></button>
-        <div className="app-breadcrumb"><FolderGit2 size={15} /><span>{project.slug}</span><ChevronRight size={13} /><strong>{session.title}</strong><span className={`session-status status-${session.status}`}><i />{session.status.replaceAll("_", " ")}</span></div>
+        <div className="app-breadcrumb"><FolderGit2 size={15} /><span>{project?.slug ?? "no-project"}</span><ChevronRight size={13} /><strong>{session.title}</strong><span className={`session-status status-${session.status}`}><i />{session.status.replaceAll("_", " ")}</span></div>
         <div className="app-header-actions"><div className="provider-picker-wrap"><button className="provider-pill" onClick={() => provider ? setProviderMenuOpen((value) => !value) : openCurrentProvider()} disabled={busy} aria-haspopup="true" aria-expanded={providerMenuOpen} aria-label={provider ? `Provider: ${provider.name}. Tap to change provider` : "Connect provider"}>{provider ? <><Globe2 size={15} /><span className="provider-picker-name"><span className="provider-mini-dot" />{provider.name}</span><small>{provider.model}</small></> : <><KeyRound size={14} /><span>Connect provider</span></>}<ChevronDown size={13} /></button>{providerMenuOpen && provider && <div className="provider-picker-menu" aria-label="Select provider">{data.providers.map((item) => <button key={item.id} type="button" aria-current={item.id === provider.id ? "true" : undefined} aria-label={`Select provider ${item.name}`} className={item.id === provider.id ? "active" : ""} onClick={() => { setProviderMenuOpen(false); void selectProvider(item.id); }}><Globe2 size={15} /><span><strong>{item.name}</strong><small>{item.model}</small></span>{item.id === provider.id ? <Check size={15} /> : null}</button>)}<button type="button" className="provider-picker-add" aria-label={data.providers.length ? "Edit provider" : "Connect provider"} onClick={() => { setProviderMenuOpen(false); openCurrentProvider(); }}><Plus size={15} /><span><strong>{data.providers.length ? "Edit provider" : "Connect provider"}</strong><small>Add or edit API key and endpoint</small></span></button></div>}</div><button className="icon-button all-screens-trigger" onClick={() => openScreen("more", true)} aria-label="Open all app screens"><Menu size={17} /></button><Link href="/" className="icon-button desktop-only" aria-label="Overview"><ArrowLeft size={17} /></Link></div>
       </header>
       <div className="workspace-grid">
         <aside className="workspace-left">
-          <section className="left-project"><div className="settings-title"><span>PROJECT</span><span className="sync-label">LIVE</span></div><div className="project-identity"><span><FolderGit2 size={19} /></span><div><strong>{project.name}</strong><small>{project.rootPath}</small></div></div><p>{project.description}</p></section>
+          <section className="left-project"><div className="settings-title"><span>PROJECT</span><span className="sync-label">LIVE</span></div>{project ? <><div className="project-identity"><span><FolderGit2 size={19} /></span><div><strong>{project.name}</strong><small>{project.rootPath}</small></div></div><p>{project.description}</p></> : <><div className="project-identity"><span><FolderGit2 size={19} /></span><div><strong>No project</strong><small>Chat-only session</small></div></div><p>Create or open a project to inspect and edit files.</p></>}</section>
           <section className="left-sessions"><div className="settings-title"><span>SESSIONS · {data.sessions.length}</span><button className="icon-button small-icon" onClick={newSession} disabled={busy} aria-label="New session"><Plus size={16} /></button></div>{sessionList}<button className="new-session-button" onClick={newSession} disabled={busy}><Plus size={14} /> New session</button></section>
-          <section className="left-files"><div className="settings-title"><span>QUICK FILES</span><button className="text-button" onClick={() => changeTab("files")}>VIEW ALL</button></div>{project.files.slice(0, 6).map((file) => <button key={file.id} onClick={() => { setSelectedPath(file.path); changeTab("files"); }}><Files size={13} /><span>{file.path}</span></button>)}</section>
+          {project && <section className="left-files"><div className="settings-title"><span>QUICK FILES</span><button className="text-button" onClick={() => changeTab("files")}>VIEW ALL</button></div>{project.files.slice(0, 6).map((file) => <button key={file.id} onClick={() => { setSelectedPath(file.path); changeTab("files"); }}><Files size={13} /><span>{file.path}</span></button>)}</section>}
           <div className="left-footer"><span className="status-dot" /><span>PostgreSQL workspace</span><small>SYNCED</small></div>
         </aside>
         <main className="workspace-main">
           <nav className="workspace-tabs" aria-label="Workspace views">{(["chat", "files", "runs"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => changeTab(item)}>{item === "chat" ? <MessageSquare size={15} /> : item === "files" ? <Files size={15} /> : <Activity size={15} />}<span>{item === "runs" ? "Run history" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i>{session.pendingActions.length}</i> : item === "runs" && session.runs?.length ? <small>{session.runs.length}</small> : null}</button>)}<div className="tab-spacer" /><span className="context-note">{provider ? <><Bot size={13} /> {provider.protocol === "anthropic" ? "Messages API" : "Chat Completions"}</> : "No model connected"}</span></nav>
           <div className="workspace-view">
             {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />}
-            {tab === "files" && <FilesView project={project} selectedPath={selectedPath} onSelect={setSelectedPath} onFileSaved={fileSaved} onWorkspace={applyWorkspace} />}
+            {tab === "files" && (project ? <FilesView project={project} selectedPath={selectedPath} onSelect={setSelectedPath} onFileSaved={fileSaved} onWorkspace={applyWorkspace} /> : <div className="workspace-no-project"><FolderGit2 size={28} /><h3>No project selected</h3><p>Create or open a project to view and edit files.</p><button className="button button-primary" onClick={() => openScreen("projects", true)}><Plus size={16} /> Open projects</button></div>)}
             {tab === "runs" && <RunsView session={session} />}
             {tab === "settings" && <div className="mobile-settings-view"><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} /></div>}
           </div>
@@ -464,7 +468,7 @@ export function Workspace() {
       </div>
       {!locked && !providerOpen && <BackupSetupPrompt notify={notify} shouldOffer={Boolean(data.projects.length || data.providers.length)} />}
       <nav className="mobile-bottom-nav">{(["chat", "projects", "files", "runs", "more"] as const).map((item) => <button key={item} className={(item === tab || (item === "projects" && activeScreen === "projects") || (item === "more" && activeScreen && activeScreen !== "projects")) ? "active" : ""} onClick={() => item === "projects" || item === "more" ? openScreen(item, true) : changeTab(item)}>{item === "chat" ? <MessageSquare size={19} /> : item === "projects" ? <FolderGit2 size={19} /> : item === "files" ? <Files size={19} /> : item === "runs" ? <Activity size={19} /> : <Menu size={19} />}<span>{item === "files" ? "Code" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i /> : null}</button>)}</nav>
-      <div className={`session-drawer-layer ${sessionsOpen ? "is-open" : ""}`} aria-hidden={!sessionsOpen}><button className="modal-scrim" onClick={() => setSessionsOpen(false)} aria-label="Close sessions" /><aside className="session-drawer"><header><div><span className="eyebrow">{project.name}</span><h2>Your sessions</h2></div><button className="icon-button" onClick={() => setSessionsOpen(false)} aria-label="Close sessions"><X size={18} /></button></header>{sessionList}<button className="button button-primary full-button" onClick={newSession}><Plus size={16} /> New session</button></aside></div>
+      <div className={`session-drawer-layer ${sessionsOpen ? "is-open" : ""}`} aria-hidden={!sessionsOpen}><button className="modal-scrim" onClick={() => setSessionsOpen(false)} aria-label="Close sessions" /><aside className="session-drawer"><header><div><span className="eyebrow">{project?.name ?? "No project"}</span><h2>Your sessions</h2></div><button className="icon-button" onClick={() => setSessionsOpen(false)} aria-label="Close sessions"><X size={18} /></button></header>{sessionList}<button className="button button-primary full-button" onClick={newSession}><Plus size={16} /> New session</button></aside></div>
       {activeScreen && <MobileScreenHost screen={activeScreen} data={data} onBack={closeScreen} onNavigate={openScreen} onPreference={updatePreferences} onWorkspace={(workspace) => { applyWorkspace(workspace); if (activeScreen === "projects" && workspace.activeSession?.projectId !== session.projectId) { setScreenStack([]); setTab("chat"); } }} onOpenProvider={openAddProvider} onChangeServer={() => setServerSetupOpen(true)} notify={notify} />}
       <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
       {locked && <div className="native-lock-screen"><span className="brand-mark">P<span /></span><LockKeyhole size={32} /><h2>Workspace locked</h2><p>Authenticate with your Android biometric or device credential to continue.</p><button className="button button-primary" onClick={unlock} disabled={lockBusy}>{lockBusy ? <LoaderCircle className="spin" size={17} /> : <LockKeyhole size={17} />} Unlock Pocket Harness</button></div>}

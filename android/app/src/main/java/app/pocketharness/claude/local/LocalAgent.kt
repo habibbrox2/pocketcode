@@ -365,7 +365,15 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         val connection = store.connection(provider)
         val preferences = store.preferences()
-        val tools = if (preferences.bool("fileTools", true)) BASE_TOOLS else BASE_TOOLS.filter { it.name !in MUTATING_TOOLS }
+        val projectId = session.str("projectId")
+        val allowedTools = toolNamesForSession(
+            projectId = projectId,
+            fileToolsEnabled = preferences.bool("fileTools", true),
+            allToolNames = BASE_TOOLS.map { it.name },
+            mutatingToolNames = MUTATING_TOOLS,
+        ).toSet()
+        val tools = BASE_TOOLS.filter { it.name in allowedTools }
+        val systemPrompt = systemPromptForSession(projectId, session.str("systemPrompt"), DEFAULT_LOCAL_SYSTEM_PROMPT)
         val state = stateOf(run)
         var steps = run.int("steps")
         var inputTokens = run.int("inputTokens")
@@ -377,7 +385,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             val reply = try {
                 LocalProviderClient.callProvider(
                     connection = connection,
-                    system = session.str("systemPrompt").ifBlank { DEFAULT_LOCAL_SYSTEM_PROMPT },
+                    system = systemPrompt,
                     messages = (state["messages"] as? JsonArray) ?: buildJsonArray { },
                     tools = tools,
                 )
@@ -577,7 +585,12 @@ class LocalAgentEngine(private val store: LocalStore) {
     suspend fun runChecks(projectId: String, paths: JsonArray?): String =
         executeReadTool(projectId, "run_checks", buildJsonObject { if (paths != null) put("paths", paths) })
 
+    private fun requireProject(projectId: String) {
+        if (projectId.isBlank()) throw IllegalArgumentException(NO_PROJECT_TOOL_ERROR)
+    }
+
     private suspend fun executeReadTool(projectId: String, name: String, input: JsonObject): String {
+        requireProject(projectId)
         if (name == "list_files") {
             val prefix = input.str("prefix")
             val files = filesFor(projectId).filter { it.str("path").startsWith(prefix) }
@@ -661,6 +674,7 @@ class LocalAgentEngine(private val store: LocalStore) {
     }
 
     private suspend fun previewMutation(projectId: String, name: String, input: JsonObject): JsonObject {
+        requireProject(projectId)
         val path = cleanPath(input["path"])
         val file = findFile(projectId, path)
         var after: String? = null
