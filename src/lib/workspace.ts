@@ -2,6 +2,7 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { ensureSeed } from "@/db/seed";
 import {
+  automationSchedules,
   connectors,
   memories,
   messages,
@@ -15,6 +16,7 @@ import {
 import { createSession } from "./agent";
 import {
   actionDTO,
+  automationDTO,
   fileDTO,
   messageDTO,
   projectDTO,
@@ -38,10 +40,11 @@ export async function getBootstrap(requestedSessionId?: string | null): Promise<
   }
   const projectRows = await db.select().from(projects).orderBy(asc(projects.createdAt));
   const fileRows = await db.select().from(projectFiles).orderBy(asc(projectFiles.path));
-  const [preferences, memoryRows, connectorRows] = await Promise.all([
+  const [preferences, memoryRows, connectorRows, automationRows] = await Promise.all([
     getAppPreferences(),
     db.select().from(memories).orderBy(asc(memories.createdAt)),
     db.select().from(connectors).orderBy(asc(connectors.createdAt)),
+    db.select().from(automationSchedules).orderBy(asc(automationSchedules.createdAt)),
   ]);
   const activeRow =
     sessionRows.find((session) => session.id === requestedSessionId) ?? sessionRows[0] ?? null;
@@ -90,6 +93,7 @@ export async function getBootstrap(requestedSessionId?: string | null): Promise<
       updatedAt: memory.updatedAt.toISOString(),
     })),
     connectors: connectorRows.map(connectorDTO),
+    automationSchedules: automationRows.map(automationDTO),
     integrations: {
       codeSandboxConfigured: isCodeSandboxConfigured(),
     },

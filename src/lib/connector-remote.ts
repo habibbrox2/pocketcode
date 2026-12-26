@@ -107,7 +107,7 @@ export async function getConnectorDirectory(forceRefresh = false): Promise<{ con
       category: entry.category,
       description: entry.description,
       auth: entry.auth,
-      docs: entry.docs,
+      docs: entry.docs ?? undefined,
       interactive: entry.interactive,
       oauthSupported: entry.oauthSupported,
       url: ("mcpUrl" in entry ? entry.mcpUrl : undefined) ?? matched?.url,

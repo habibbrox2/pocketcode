@@ -6,7 +6,7 @@ import { ArrowLeft, ChevronRight, X } from "lucide-react";
 export type MobileScreen =
   | "dashboard" | "more" | "projects" | "connectors" | "connectorBrowse" | "capabilities"
   | "voice" | "app" | "personalize" | "memory" | "privacy" | "sharing"
-  | "licenses" | "about";
+  | "licenses" | "about" | "automation";
 
 export function ScreenHeader({ title, onBack, action, close = false }: { title: string; onBack: () => void; action?: ReactNode; close?: boolean }) {
   return <header className="native-screen-header"><button className="native-circle-button" onClick={onBack} aria-label={close ? "Close" : "Back"}>{close ? <X size={23} /> : <ArrowLeft size={23} />}</button><h1>{title}</h1><div className="native-header-action">{action}</div></header>;

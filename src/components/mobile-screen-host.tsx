@@ -2,7 +2,7 @@
 
 import type { MobileScreen } from "./screen-ui";
 import type { ScreenProps } from "./settings-screens";
-import { AboutScreen, AppScreen, CapabilitiesScreen, LicensesScreen, MemoryScreen, MoreScreen, PersonalizeScreen, PrivacyScreen, SharingScreen, VoiceScreen } from "./settings-screens";
+import { AboutScreen, AppScreen, CapabilitiesScreen, LicensesScreen, MemoryScreen, MoreScreen, PersonalizeScreen, PrivacyScreen, SharingScreen, VoiceScreen, AutomationScreen } from "./settings-screens";
 import { ConnectorBrowseScreen, ConnectorsScreen, ProjectsScreen } from "./project-connector-screens";
 import { DashboardView } from "./dashboard-view";
 
@@ -21,6 +21,7 @@ export function MobileScreenHost({ screen, ...props }: ScreenProps & { screen: M
     case "sharing": content = <SharingScreen {...props} />; break;
     case "licenses": content = <LicensesScreen onBack={props.onBack} />; break;
     case "about": content = <AboutScreen onBack={props.onBack} />; break;
+    case "automation": content = <AutomationScreen {...props} />; break;
     case "projects": content = <ProjectsScreen {...props} />; break;
     default: content = <MoreScreen {...props} />; break;
   }

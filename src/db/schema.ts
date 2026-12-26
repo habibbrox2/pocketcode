@@ -159,6 +159,18 @@ export const connectors = pgTable("connectors", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const automationSchedules = pgTable("automation_schedules", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  cronExpression: text("cron_expression").notNull().default("* * * * *"),
+  isActive: boolean("is_active").notNull().default(false),
+  projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+  connectorId: uuid("connector_id").references(() => connectors.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const providerRelations = relations(providers, ({ many }) => ({
   sessions: many(sessions),
   runs: many(runs),
@@ -167,6 +179,7 @@ export const providerRelations = relations(providers, ({ many }) => ({
 export const projectRelations = relations(projects, ({ many }) => ({
   files: many(projectFiles),
   sessions: many(sessions),
+  automationSchedules: many(automationSchedules),
 }));
 
 export const sessionRelations = relations(sessions, ({ one, many }) => ({

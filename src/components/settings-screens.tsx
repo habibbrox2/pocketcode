@@ -14,7 +14,7 @@ import { Capacitor } from "@capacitor/core";
 import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
 import { deviceBackupAvailable } from "@/lib/device-backup";
 import { hasActiveRunInWorkspace } from "@/lib/device-backup-flow";
-import type { BootstrapDTO, MemoryDTO } from "@/lib/types";
+import type { AutomationScheduleDTO, BootstrapDTO, MemoryDTO } from "@/lib/types";
 import { NativeCard, NativeEmpty, NativeRow, NativeSectionLabel, NativeSheet, ScreenHeader, type MobileScreen } from "./screen-ui";
 import { DeviceBackupCard } from "./device-backup";
 import { VideoRecorder } from "./video-recorder";
@@ -129,6 +129,132 @@ export function VoiceScreen(props: ScreenProps) {
     <NativeCard><NativeRow title="Approve by voice" description="While a diff is pending, say “approve” or “reject”. Uses supported on-device/browser speech recognition and shows the transcript before continuing." toggle={{ checked: p.voiceApproval, onChange: (value) => props.onPreference({ voiceApproval: value }) }} /><NativeRow title="Allow while this phone is locked" description="Unavailable: a WebView cannot safely accept or execute approvals while Android is locked. Unlock the app to use voice approval." toggle={{ checked: false, disabled: true, onChange: () => undefined }} /></NativeCard>
     <NativeSectionLabel>Dictation</NativeSectionLabel><NativeCard><label className="native-select-row"><span>Language</span><select value={p.dictationLanguage} onChange={(event) => props.onPreference({ dictationLanguage: event.target.value })}><option value="auto">Auto</option><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="es-ES">Español</option><option value="fr-FR">Français</option><option value="de-DE">Deutsch</option><option value="hi-IN">हिन्दी</option></select></label><NativeRow title="Show live transcript" description="See interim words as you speak in dictation and voice approval." toggle={{ checked: p.liveTranscript, onChange: (value) => props.onPreference({ liveTranscript: value }) }} /></NativeCard>
     <NativeCard><NativeRow icon={<ShieldCheck size={21} />} title="Privacy settings" onClick={() => props.onNavigate("privacy")} /></NativeCard>
+  </div></>;
+}
+
+export function AutomationScreen(props: ScreenProps) {
+  const [schedules, setSchedules] = useState<AutomationScheduleDTO[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<AutomationScheduleDTO | null>(null);
+  const [cronExpression, setCronExpression] = useState("");
+  const p = props.data.preferences;
+
+  useEffect(() => {
+    void loadSchedules();
+  }, []);
+
+  const loadSchedules = async () => {
+    setLoading(true);
+    try {
+      const result = await parseApiResponse<AutomationScheduleDTO[]>(
+        await apiFetch("/api/automation-schedules")
+      );
+      setSchedules(result);
+    } catch (error) {
+      props.notify(error instanceof Error ? error.message : "Could not load schedules", true);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCreate = async () => {
+    if (!cronExpression.trim()) return;
+    setCreating(true);
+    try {
+      await parseApiResponse(await apiFetch("/api/automation-schedules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: `Schedule ${new Date().toLocaleString()}`,
+          cronExpression: cronExpression.trim(),
+          isActive: false,
+        }),
+      }));
+      await loadSchedules();
+      setCronExpression("");
+      props.notify("Schedule created");
+    } catch (error) {
+      props.notify(error instanceof Error ? error.message : "Could not create schedule", true);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleEdit = async (schedule: AutomationScheduleDTO) => {
+    setEditing(schedule);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editing || !cronExpression.trim()) return;
+    setCreating(true);
+    try {
+      await parseApiResponse(await apiFetch(`/api/automation-schedules/${editing.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: editing.name,
+          cronExpression: cronExpression.trim(),
+        }),
+      }));
+      await loadSchedules();
+      setEditing(null);
+      setCronExpression("");
+      props.notify("Schedule updated");
+    } catch (error) {
+      props.notify(error instanceof Error ? error.message : "Could not update schedule", true);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!window.confirm("Delete this schedule?")) return;
+    setCreating(true);
+    try {
+      await parseApiResponse(await apiFetch(`/api/automation-schedules/${id}`, {
+        method: "DELETE",
+      }));
+      await loadSchedules();
+      props.notify("Schedule deleted");
+    } catch (error) {
+      props.notify(error instanceof Error ? error.message : "Could not delete schedule", true);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return <><ScreenHeader title="Automation" onBack={props.onBack} close /><div className="native-screen-scroll">
+    <NativeSectionLabel>Cron Schedules</NativeSectionLabel>
+    {loading ? (
+      <NativeCard>Loading schedules...</NativeCard>
+    ) : schedules.length === 0 ? (
+      <NativeEmpty icon={<LoaderCircle size={28} />} title="No schedules" description="Create a new cron-based schedule for reminders, backups, or automation." />
+    ) : (
+      <NativeCard className="native-link-list">
+        {schedules.map((schedule) => (
+          <NativeCard key={schedule.id} className="native-link-list">
+            <NativeRow icon={<LoaderCircle size={21} />} title={schedule.name} description={schedule.description} />
+            <NativeRow title="Cron" description={schedule.cronExpression} />
+            <NativeRow title="Status" description={schedule.isActive ? "Active" : "Inactive"} />
+            <NativeRow title="Linked" description={schedule.projectId ? `Project: ${schedule.projectId}` : schedule.connectorId ? `Connector: ${schedule.connectorId}` : "None"} />
+          </NativeCard>
+        ))}
+      </NativeCard>
+    )}
+    <NativeCard className="native-link-list">
+      <button onClick={() => setCreating(true)}><Plus size={21} /> Create new schedule</button>
+      {creating ? <LoaderCircle size={14} /> : ""}
+    </NativeCard>
+    {editing && (
+      <NativeSheet open={true} title="Edit Schedule" onClose={() => { setEditing(null); setCronExpression(""); }}>
+        <textarea className="native-sheet-textarea" rows={4} value={cronExpression || editing.cronExpression} onChange={(event) => setCronExpression(event.target.value)} maxLength={100} placeholder="* * * * *" aria-label="Cron expression" />
+        <div className="native-sheet-actions">
+          <button className="native-black-button" onClick={handleSaveEdit}>Save</button>
+          <button className="native-black-button" onClick={() => { setEditing(null); setCronExpression(""); }}>Cancel</button>
+        </div>
+      </NativeSheet>
+    )}
   </div></>;
 }
 

@@ -39,6 +39,16 @@ export type ConnectorDTO = {
   lastTestedAt: string | null;
 };
 
+export type AutomationScheduleDTO = {
+  id: string;
+  name: string;
+  description: string;
+  cronExpression: string;
+  isActive: boolean;
+  projectId: string | null;
+  connectorId: string | null;
+};
+
 export type McpServerDTO = {
   id: string;
   name: string;
@@ -162,6 +172,7 @@ export type BootstrapDTO = {
   preferences: AppPreferences;
   memories: MemoryDTO[];
   connectors: ConnectorDTO[];
+  automationSchedules: AutomationScheduleDTO[];
   integrations: {
     codeSandboxConfigured: boolean;
   };

@@ -6,8 +6,10 @@ import type {
   runs,
   sessions,
   toolActions,
+  automationSchedules,
 } from "@/db/schema";
 import type {
+  AutomationScheduleDTO,
   FileDTO,
   MessageDTO,
   ProjectDTO,
@@ -132,5 +134,17 @@ export function sessionDTO(
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     ...extras,
+  };
+}
+
+export function automationDTO(row: typeof automationSchedules.$inferSelect): AutomationScheduleDTO {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    cronExpression: row.cronExpression,
+    isActive: row.isActive,
+    projectId: row.projectId ?? null,
+    connectorId: row.connectorId ?? null,
   };
 }
