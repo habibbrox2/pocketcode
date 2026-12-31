@@ -50,6 +50,14 @@ Please report security vulnerabilities via GitHub Issues with the `security` lab
 | **Camera/Microphone** | Permission requested at runtime; HTTPS required for physical devices |
 | **Keystore for release** | Required for signing APK/AAB for store submission |
 
+### Outbound Web Tools
+
+| Rule | Detail |
+|---|---|
+| **Public HTTP(S) only** | `web_search` and `web_fetch` reject non-HTTP schemes and URLs with embedded credentials |
+| **No private networks** | Loopback, link-local (`169.254.0.0/16`), RFC1918, unique-local IPv6, and single-label hosts are refused |
+| **Validated redirects** | Redirects are followed manually (max 5) and every hop is re-checked against the private-host rules |
+
 ### Dependency Security
 
 - Regularly run `npm audit` to check for vulnerable dependencies

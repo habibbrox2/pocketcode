@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getBootstrap } from "@/lib/workspace";
 import { apiError } from "@/lib/http";
+import { assistantLabel } from "@/lib/assistant-label";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,8 @@ export async function GET(request: NextRequest) {
     const session = workspace.activeSession;
     if (!session || session.id !== sessionId) throw new Error("Session not found.");
     const project = workspace.projects.find((item) => item.id === session.projectId);
+    const provider = workspace.providers.find((item) => item.id === session.providerId);
+    const replyLabel = assistantLabel(provider);
     const filename = safeFilename(session.title);
     if (format === "json") {
       return new NextResponse(
@@ -43,7 +46,7 @@ export async function GET(request: NextRequest) {
       if (message.role === "tool") {
         lines.push(`### Tool: ${message.toolName ?? "unknown"} (${message.status})`, "", "```json", JSON.stringify(message.toolInput ?? {}, null, 2), "```", "", "```text", message.toolOutput ?? "No output", "```", "");
       } else {
-        lines.push(`### ${message.role === "user" ? "You" : "Claude"}`, "", message.content, "");
+        lines.push(`### ${message.role === "user" ? "You" : replyLabel}`, "", message.content, "");
       }
     }
     lines.push("## Runs", "");

@@ -7,6 +7,7 @@ import { decryptSecret } from "./secrets";
 import { connectorProviderTools, connectorToolInfo, executeConnectorTool } from "./connectors";
 import { executeWebTool, WEB_TOOLS } from "./web-tools";
 import { getAppPreferences } from "./preferences-store";
+import { trimHistoricalImages } from "./chat-context";
 import { memories } from "@/db/schema";
 import {
   commitMutation,
@@ -333,7 +334,9 @@ export async function startAgentRun(sessionId: string, prompt: string, attachmen
     .orderBy(desc(runs.startedAt))
     .limit(1);
   const preferences = await getAppPreferences();
-  const previousMessages = previous[0] && preferences.shareContextHistory ? parseState(previous[0].state).messages : [];
+  const previousMessages = previous[0] && preferences.shareContextHistory
+    ? trimHistoricalImages(parseState(previous[0].state).messages)
+    : [];
   const safeAttachments = attachments.slice(0, 3).filter((item) => item.mime.startsWith("image/") && item.data.length < 2_800_000);
   const userContent: unknown = safeAttachments.length === 0 ? cleanPrompt : provider.protocol === "anthropic" ? [
     { type: "text", text: cleanPrompt },
@@ -430,6 +433,36 @@ export async function resolveRunActions(
     .set({ status: "running", state: stateJSON(state), error: null })
     .where(eq(runs.id, runId));
   await db.update(sessions).set({ status: "running", updatedAt: new Date() }).where(eq(sessions.id, session.id));
+  return driveRun(runId);
+}
+
+/**
+ * Re-drive a failed or cancelled run from its saved state.
+ *
+ * The saved context already contains the original user turn, including any
+ * uploaded images, so a retry never duplicates the prompt or drops attachments.
+ */
+export async function retryRun(runId: string, sessionId: string) {
+  const [run] = await db.select().from(runs).where(eq(runs.id, runId)).limit(1);
+  if (!run) throw new Error("Run not found.");
+  if (run.sessionId !== sessionId) throw new Error("That run does not belong to this session.");
+  if (run.status === "running" || run.status === "awaiting_approval") {
+    throw new Error("This run is still in progress. Stop it before retrying.");
+  }
+  if (run.status === "completed") throw new Error("This run already completed. Send a new task instead.");
+  const [active] = await db
+    .select({ id: runs.id, status: runs.status })
+    .from(runs)
+    .where(and(eq(runs.sessionId, sessionId), sql`${runs.status} in ('running', 'awaiting_approval')`))
+    .limit(1);
+  if (active) throw new Error(`This session already has a ${active.status.replace("_", " ")} run.`);
+  const state = parseState(run.state);
+  if (!state.messages.length) throw new Error("This run saved no context to retry. Send the task again.");
+  await db
+    .update(runs)
+    .set({ status: "running", error: null, completedAt: null, durationMs: 0, state: stateJSON(state) })
+    .where(eq(runs.id, runId));
+  await db.update(sessions).set({ status: "running", updatedAt: new Date() }).where(eq(sessions.id, sessionId));
   return driveRun(runId);
 }
 

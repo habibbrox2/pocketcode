@@ -42,6 +42,7 @@ import type { MobileScreen } from "./screen-ui";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
 import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
+import { assistantLabel } from "@/lib/assistant-label";
 import { VideoRecorder } from "./video-recorder";
 import type { ChatSelection } from "@/lib/chat-selection";
 import { buildChatSuggestions } from "@/lib/chat-suggestions";
@@ -174,6 +175,7 @@ export function ChatView({
   provider,
   busy,
   onSend,
+  onRetry,
   onResolve,
   onOpenProvider,
   onSelectModel,
@@ -190,7 +192,8 @@ export function ChatView({
   session: SessionDTO;
   provider?: ProviderDTO;
   busy: boolean;
-  onSend: (prompt: string, attachments: AttachmentDTO[], mode?: "fast" | "reasoning") => void;
+  onSend: (prompt: string, attachments: AttachmentDTO[], mode?: "fast" | "reasoning") => void | Promise<boolean>;
+  onRetry: (runId: string) => void;
   onResolve: (runId: string, decisions: Record<string, "approved" | "rejected">) => void;
   onOpenProvider: () => void;
   onSelectModel?: (model: string) => Promise<boolean> | boolean | void;
@@ -308,9 +311,22 @@ export function ChatView({
   const submit = () => {
     const clean = draft.trim();
     if (!clean || busy || !provider || pending.length) return;
+    const sentAttachments = attachments;
     recordPromptUsage(clean);
-    onSend(clean, attachments, selection?.mode ?? "fast");
     setDraft(""); setAttachments([]);
+    // A refused request must not silently discard what the user composed.
+    const restore = () => {
+      setDraft((current) => (current ? current : clean));
+      setAttachments((current) => (current.length ? current : sentAttachments));
+    };
+    try {
+      const result = onSend(clean, sentAttachments, selection?.mode ?? "fast");
+      if (result && typeof (result as Promise<boolean>).then === "function") {
+        void (result as Promise<boolean>).then((ok) => { if (ok === false) restore(); }).catch(restore);
+      }
+    } catch {
+      restore();
+    }
   };
 
   useEffect(() => {
@@ -358,6 +374,7 @@ export function ChatView({
   };
 
   const activeModel = provider?.model || model || "";
+  const replyLabel = assistantLabel(provider);
   const filteredModels = modelQuery.trim()
     ? models.filter((item) => item.toLowerCase().includes(modelQuery.trim().toLowerCase()))
     : models;
@@ -465,7 +482,7 @@ export function ChatView({
           <div className="empty-orbit"><Bot size={28} /><span /><span /></div>
           <span className="eyebrow">GROUNDED FROM THE FIRST CALL</span>
           <h2>What should we<br />work through?</h2>
-          <p>The agent can inspect and change <strong>claude-android</strong>. Every edit pauses here for your review.</p>
+          <p>The agent can inspect and change <strong>{project.name}</strong>. Every edit pauses here for your review.</p>
           {!provider ? (
             <button className="connect-empty" onClick={onOpenProvider} aria-label="Connect a model to begin">
               <KeyRound size={18} />
@@ -517,12 +534,12 @@ export function ChatView({
   ) : (
     <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`}>
       <div className="message-avatar">{group.items[0].role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
-      <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : "Claude"}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div></div>
+      <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : replyLabel}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div></div>
     </article>
   ));
 })()}
           {busy && <div className="agent-working"><span className="working-mark"><LoaderCircle className="spin" size={17} /></span><div><strong>Harness is working</strong><p>Waiting on the model or executing a read-only tool. New tool evidence appears as it is committed.</p></div></div>}
-          {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p><button className="button button-ghost small" onClick={() => { const lastUser = [...messages].reverse().find((m) => m.role === "user"); if (lastUser) onSend(lastUser.content, [], selection?.mode ?? "fast"); }}><RotateCcw size={14} /> Retry</button></div></div>}
+          {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p><button className="button button-ghost small" onClick={() => onRetry(latestRun.id)}><RotateCcw size={14} /> Retry</button></div></div>}
         </div>}
       </div>
       {pending.length ? <ApprovalDock actions={pending} busy={busy} onResolve={onResolve} preferences={preferences} notify={notify} /> : <div className="composer-wrap">

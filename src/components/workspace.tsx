@@ -158,8 +158,8 @@ export function Workspace() {
 
   const changeTab = (next: Tab) => { if (data?.preferences.haptics) nativeImpact(); setTab(next); };
 
-  const send = async (prompt: string, attachments: AttachmentDTO[], mode: "fast" | "reasoning" = "fast") => {
-    if (!session || !provider) { setProviderOpen(true); return; }
+  const send = async (prompt: string, attachments: AttachmentDTO[], mode: "fast" | "reasoning" = "fast"): Promise<boolean> => {
+    if (!session || !provider) { setProviderOpen(true); return false; }
     setBusy(true);
     if (data?.preferences.haptics) nativeImpact("medium");
     const optimistic: MessageDTO = {
@@ -174,8 +174,33 @@ export function Workspace() {
       if (latest?.status === "failed") notify(latest.error ?? "The run failed", true);
       else if (latest?.status === "awaiting_approval") notify("Review the proposed diff to continue");
       else notify("Run completed");
+      // The turn was accepted and stored; a failed run is recovered with Retry,
+      // so the composer must not hand the prompt back as an unsent draft.
+      return true;
     } catch (error) {
       notify(error instanceof Error ? error.message : "The run failed", true);
+      await load(session.id, true);
+      return false;
+    } finally { setBusy(false); }
+  };
+
+  const retry = async (runId: string) => {
+    if (!session) return;
+    setBusy(true);
+    if (data?.preferences.haptics) nativeImpact("medium");
+    try {
+      const result = await requestJSON("/api/agent/retry", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ runId, sessionId: session.id }),
+      }) as { workspace: BootstrapDTO };
+      applyWorkspace(result.workspace);
+      const latest = result.workspace.activeSession?.runs?.[0];
+      if (latest?.status === "failed") notify(latest.error ?? "The retried run failed", true);
+      else if (latest?.status === "awaiting_approval") notify("Review the proposed diff to continue");
+      else notify("Retry completed");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not retry the run", true);
       await load(session.id, true);
     } finally { setBusy(false); }
   };
@@ -454,7 +479,7 @@ export function Workspace() {
         <main className="workspace-main">
           <nav className="workspace-tabs" aria-label="Workspace views">{(["chat", "files", "runs"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => changeTab(item)}>{item === "chat" ? <MessageSquare size={15} /> : item === "files" ? <Files size={15} /> : <Activity size={15} />}<span>{item === "runs" ? "Run history" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i>{session.pendingActions.length}</i> : item === "runs" && session.runs?.length ? <small>{session.runs.length}</small> : null}</button>)}<div className="tab-spacer" /><span className="context-note">{provider ? <><Bot size={13} /> {provider.protocol === "anthropic" ? "Messages API" : "Chat Completions"}</> : "No model connected"}</span></nav>
           <div className="workspace-view">
-            {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />}
+            {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />}
             {tab === "files" && <FilesView project={project} selectedPath={selectedPath} onSelect={setSelectedPath} onFileSaved={fileSaved} onWorkspace={applyWorkspace} />}
             {tab === "runs" && <RunsView session={session} />}
             {tab === "settings" && <div className="mobile-settings-view"><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} /></div>}
