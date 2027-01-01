@@ -181,7 +181,7 @@ export function Workspace() {
 
   const changeTab = (next: Tab) => { if (data?.preferences.haptics) nativeImpact(); setTab(next); };
 
-  const send = async (prompt: string, attachments: AttachmentDTO[], mode: "fast" | "reasoning" = "fast"): Promise<boolean> => {
+  const send = async (prompt: string, attachments: AttachmentDTO[], mode: "fast" | "reasoning" | "direct" = "fast"): Promise<boolean> => {
     if (!session || !provider) { setProviderOpen(true); return false; }
     setBusy(true);
     if (data?.preferences.haptics) nativeImpact("medium");

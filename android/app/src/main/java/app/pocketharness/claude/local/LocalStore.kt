@@ -159,6 +159,10 @@ class LocalStore(context: Context) {
         put("appLock", false)
         put("connectorDiscovery", true)
         put("webSearch", false)
+        put("exaSearch", false)
+        put("exaApiKey", "")
+        put("imageTools", false)
+        put("pdfTools", true)
         put("inlineVisualizations", true)
         put("fileTools", true)
         put("codeSandbox", false)
@@ -191,13 +195,16 @@ class LocalStore(context: Context) {
         val current = preferences()
         val merged = current.toMutableMap()
         listOf(
-            "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "inlineVisualizations",
+            "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "exaSearch", "imageTools", "pdfTools", "inlineVisualizations",
             "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked",
             "liveTranscript", "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory",
         ).forEach { key ->
             val value = input[key] as? JsonPrimitive
             if (value != null && value.booleanOrNull != null) merged[key] = JsonPrimitive(value.booleanOrNull!!)
         }
+        (input["exaApiKey"] as? JsonPrimitive)?.contentOrNull
+            ?.trim()?.takeIf { it.length <= 128 && it.none(Char::isWhitespace) }
+            ?.let { merged["exaApiKey"] = JsonPrimitive(it) }
         listOf("toolAccess", "voicePreset", "voiceLanguage", "dictationLanguage").forEach { key ->
             (input[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.length <= 80 }?.let { merged[key] = JsonPrimitive(it) }
         }

@@ -5,7 +5,16 @@ import { callProvider, type ChatMode, type ProviderConnection } from "./provider
 import type { AttachmentDTO } from "./types";
 import { decryptSecret } from "./secrets";
 import { connectorProviderTools, connectorToolInfo, executeConnectorTool } from "./connectors";
-import { executeWebTool, WEB_TOOLS } from "./web-tools";
+import { executeExaSearch, executeWebTool, EXA_TOOLS, resolveExaApiKey, WEB_TOOLS } from "./web-tools";
+import {
+  MEDIA_MUTATION_TOOLS,
+  MEDIA_MUTATING_TOOL_NAMES,
+  MEDIA_READ_TOOLS,
+  PDF_MUTATION_TOOLS,
+  PDF_READ_TOOLS,
+  commitMediaMutation,
+  executeMediaReadTool,
+} from "./media-tools";
 import { getAppPreferences } from "./preferences-store";
 import {
   clearRunCancellation,
@@ -34,7 +43,11 @@ import {
 
 type RawMessage = Record<string, unknown>;
 type TurnResult = { callId: string; content: string; isError?: boolean };
-type RunState = { messages: RawMessage[]; pendingResults: TurnResult[]; sandboxId?: string; mode?: ChatMode };
+/** Run modes: fast/reasoning map to provider params; direct is plain chat with no tools. */
+export type RunMode = ChatMode | "direct";
+type RunState = { messages: RawMessage[]; pendingResults: TurnResult[]; sandboxId?: string; mode?: RunMode };
+
+const MEDIA_READ_TOOL_NAMES = new Set([...MEDIA_READ_TOOLS, ...PDF_READ_TOOLS].map((tool) => tool.name));
 
 function parseState(value: Record<string, unknown> | null): RunState {
   const rawMessages = value?.messages;
@@ -43,7 +56,7 @@ function parseState(value: Record<string, unknown> | null): RunState {
     messages: Array.isArray(rawMessages) ? (rawMessages as RawMessage[]) : [],
     pendingResults: Array.isArray(rawResults) ? (rawResults as TurnResult[]) : [],
     ...(typeof value?.sandboxId === "string" && value.sandboxId ? { sandboxId: value.sandboxId } : {}),
-    ...(value?.mode === "reasoning" || value?.mode === "fast" ? { mode: value.mode as ChatMode } : {}),
+    ...(value?.mode === "reasoning" || value?.mode === "fast" || value?.mode === "direct" ? { mode: value.mode as RunMode } : {}),
   };
 }
 
@@ -171,16 +184,27 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
     savedMemories.length ? `User-approved memories:\n${savedMemories.map((memory) => `- ${memory.content}`).join("\n")}` : "",
     preferences.locationMetadata && preferences.deviceRegion ? `User-enabled coarse device region/timezone: ${preferences.deviceRegion}. Do not infer a precise location.` : "",
   ].filter(Boolean).join("\n\n");
-  const codeSandboxEnabled = preferences.codeSandbox && isCodeSandboxConfigured();
+  const state = parseState(run.state);
+  const runModeValue = state.mode;
+  const directChat = runModeValue === "direct";
+  const codeSandboxEnabled = !directChat && preferences.codeSandbox && isCodeSandboxConfigured();
   const sandboxNote = codeSandboxEnabled
     ? "\n\nCodeSandbox sandbox availability:\n- Use sandbox_run_command to run real shell commands and code in an isolated CodeSandbox VM with the current project files synced. Every command requires explicit user approval.\n- Sandbox-only file changes are ephemeral and do not modify saved project files. Use write_file, patch_file, and delete_file for durable edits."
     : "";
-  const systemPrompt = `${session.systemPrompt || DEFAULT_SYSTEM_PROMPT}${personalization ? `\n\n${personalization}` : ""}${sandboxNote}`;
-  const remoteTools = preferences.networkEgress && preferences.connectorDiscovery ? await connectorProviderTools() : [];
-  const webTools = preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? WEB_TOOLS : [];
-  const fileTools = HARNESS_TOOLS.filter((tool) => preferences.fileTools || !MUTATING_TOOLS.has(tool.name));
-  const availableTools = [...fileTools, ...(codeSandboxEnabled ? [codeSandboxTool()] : []), ...webTools, ...remoteTools];
-  const state = parseState(run.state);
+  const directNote = directChat
+    ? "\n\nDirect chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web."
+    : "";
+  const systemPrompt = `${session.systemPrompt || DEFAULT_SYSTEM_PROMPT}${personalization ? `\n\n${personalization}` : ""}${sandboxNote}${directNote}`;
+  const remoteTools = !directChat && preferences.networkEgress && preferences.connectorDiscovery ? await connectorProviderTools() : [];
+  const webTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? WEB_TOOLS : [];
+  const exaTools = !directChat && preferences.networkEgress && preferences.exaSearch && preferences.toolAccess !== "on_demand" && Boolean(resolveExaApiKey(preferences.exaApiKey)) ? EXA_TOOLS : [];
+  const mediaTools = directChat ? [] : [
+    ...(preferences.imageTools ? MEDIA_READ_TOOLS : []),
+    ...(preferences.imageTools && provider.protocol === "openai" ? MEDIA_MUTATION_TOOLS : []),
+    ...(preferences.pdfTools ? [...PDF_READ_TOOLS, ...PDF_MUTATION_TOOLS] : []),
+  ];
+  const fileTools = directChat ? [] : HARNESS_TOOLS.filter((tool) => preferences.fileTools || !MUTATING_TOOLS.has(tool.name));
+  const availableTools = directChat ? [] : [...fileTools, ...(codeSandboxEnabled ? [codeSandboxTool()] : []), ...webTools, ...exaTools, ...mediaTools, ...remoteTools];
   if (state.pendingResults.length) {
     appendToolResults(provider.protocol, state.messages, state.pendingResults);
     state.pendingResults = [];
@@ -208,7 +232,7 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
         messages: state.messages,
         tools: availableTools,
         retries: preferences.providerRetry ? 1 : 0,
-        mode: state.mode,
+        mode: directChat ? undefined : runModeValue,
         maxTokens: state.mode === "reasoning"
           ? Math.min(64_000, Math.max(connection.maxTokens * 2, 8192))
           : connection.maxTokens,
@@ -324,9 +348,13 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
       try {
         const result = call.name.startsWith("mcp_")
           ? await executeConnectorTool(call.name, call.input, signal)
-          : call.name.startsWith("web_")
-            ? await executeWebTool(call.name, call.input, signal)
-            : await executeReadTool(session.projectId, call.name, call.input);
+          : call.name === "exa_search"
+            ? await executeExaSearch(call.input, signal, preferences.exaApiKey)
+            : call.name.startsWith("web_")
+              ? await executeWebTool(call.name, call.input, signal)
+              : MEDIA_READ_TOOL_NAMES.has(call.name)
+                ? await executeMediaReadTool(session.projectId, call.name, call.input, { connection, signal })
+                : await executeReadTool(session.projectId, call.name, call.input);
         await db.update(messages).set({ status: "complete", toolOutput: result }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result });
       } catch (error) {
@@ -372,8 +400,8 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
   );
 }
 
-export async function startAgentRun(sessionId: string, prompt: string, attachments: AttachmentDTO[] = [], mode: ChatMode = "fast") {
-  const runMode: ChatMode = mode === "reasoning" ? "reasoning" : "fast";
+export async function startAgentRun(sessionId: string, prompt: string, attachments: AttachmentDTO[] = [], mode: RunMode = "fast") {
+  const runMode: RunMode = mode === "reasoning" || mode === "direct" ? mode : "fast";
   const cleanPrompt = prompt.trim();
   if (!cleanPrompt) throw new Error("Enter a task before starting a run.");
   if (cleanPrompt.length > 20_000) throw new Error("Keep a single task under 20,000 characters.");
@@ -489,7 +517,9 @@ export async function resolveRunActions(
             })()
           : action.toolName.startsWith("mcp_")
             ? await executeConnectorTool(action.toolName, action.input, signal)
-            : await commitMutation(session.projectId, action.toolName, action.input);
+            : MEDIA_MUTATING_TOOL_NAMES.has(action.toolName)
+              ? await commitMediaMutation(session.projectId, action.toolName, action.input, { connection: connectionFor(provider), signal })
+              : await commitMutation(session.projectId, action.toolName, action.input);
         status = "applied";
         isError = false;
       } catch (error) {

@@ -92,6 +92,7 @@ export async function getBootstrap(requestedSessionId?: string | null): Promise<
     connectors: connectorRows.map(connectorDTO),
     integrations: {
       codeSandboxConfigured: isCodeSandboxConfigured(),
+      exaConfigured: Boolean(process.env.EXA_API_KEY?.trim() || preferences.exaApiKey),
     },
   };
 }

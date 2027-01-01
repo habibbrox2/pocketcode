@@ -20,10 +20,10 @@ export async function POST(request: NextRequest) {
     if (attachments.some((item) => !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(item.mime) || !/^[A-Za-z0-9+/=]+$/.test(item.data))) {
       throw new Error("Attachments must be valid JPEG, PNG, WebP, or GIF images.");
     }
-    if (body.mode !== undefined && body.mode !== "fast" && body.mode !== "reasoning") {
-      throw new Error("Mode must be fast or reasoning.");
+    if (body.mode !== undefined && body.mode !== "fast" && body.mode !== "reasoning" && body.mode !== "direct") {
+      throw new Error("Mode must be fast, reasoning, or direct.");
     }
-    const result = await startAgentRun(sessionId, prompt, attachments, body.mode === "reasoning" ? "reasoning" : "fast");
+    const result = await startAgentRun(sessionId, prompt, attachments, body.mode === "reasoning" || body.mode === "direct" ? body.mode : "fast");
     const workspace = await getBootstrap(sessionId);
     return NextResponse.json({ result, workspace });
   } catch (error) {

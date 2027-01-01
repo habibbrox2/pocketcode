@@ -1,0 +1,387 @@
+import { and, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { projectFiles } from "@/db/schema";
+import { callProvider, type ProviderConnection, type ProviderTool } from "./provider";
+import { createPdfBytes, extractPdfText } from "./pdf";
+import { assertFetchableUrl, fetchOutbound, fetchOutboundDetailed, privateOutboundAllowed, signalWithTimeout } from "./url-security";
+
+/**
+ * Media and PDF tools. Read-only tools (analyze_image, ocr_image, read_pdf)
+ * run through the configured provider's vision/manually parsed paths;
+ * mutating tools (generate_image, create_pdf) go through the normal human
+ * approval flow and store binary payloads as `base64:`-prefixed file
+ * content so the text-file store stays uniform. The Files view renders
+ * those prefixes as previews/downloads instead of editable text.
+ */
+
+export const MEDIA_READ_TOOLS: ProviderTool[] = [
+  {
+    name: "analyze_image",
+    description:
+      "Analyze an image with the configured vision model and answer a question about it, or describe it in detail. Source: a project file path (image files saved by generate_image or uploads) or a public image URL. Provide exactly one of path/url.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        url: { type: "string" },
+        question: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "ocr_image",
+    description:
+      "Extract all readable text from an image (screenshot, photo of a document, scanned page) using the configured vision model. Returns a faithful transcription preserving line breaks. Source: project file path or public image URL; provide exactly one.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        url: { type: "string" },
+        language: { type: "string", description: "Optional language hint for the text, e.g. en or bn" },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+export const MEDIA_MUTATION_TOOLS: ProviderTool[] = [
+  {
+    name: "generate_image",
+    description:
+      "Generate an image with the configured OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made. The provider must support the images API (e.g. gpt-image-1, dall-e-3); chat-only models will return an error.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string" },
+        path: { type: "string", description: "Destination project path, e.g. assets/hero.png" },
+        model: { type: "string", description: "Image model override, default gpt-image-1" },
+        size: { type: "string", enum: ["1024x1024", "1024x1792", "1792x1024"], description: "Output size, default 1024x1024" },
+      },
+      required: ["prompt"],
+      additionalProperties: false,
+    },
+  },
+];
+
+export const PDF_READ_TOOLS: ProviderTool[] = [
+  {
+    name: "read_pdf",
+    description:
+      "Extract text from a PDF: a project file saved by create_pdf (.pdf with base64: content) or a public PDF URL. Returns page-by-page text (capped). Scanned/image-only PDFs without a text layer return little or no text; use ocr_image on rendered pages for those.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        url: { type: "string" },
+        maxPages: { type: "integer", minimum: 1, maximum: 20 },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+export const PDF_MUTATION_TOOLS: ProviderTool[] = [
+  {
+    name: "create_pdf",
+    description:
+      "Create a real PDF file in the project from plain text/markdown-ish content (headings from # lines are kept as text lines). Requires approval. To revise an existing PDF, read_pdf it first, then create_pdf a replacement at the same path. ASCII text only — non-ASCII characters are replaced.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        content: { type: "string" },
+        path: { type: "string", description: "Destination .pdf path, default docs/<slug>.pdf" },
+        title: { type: "string" },
+      },
+      required: ["content"],
+      additionalProperties: false,
+    },
+  },
+];
+
+export const MEDIA_MUTATING_TOOL_NAMES = new Set(["generate_image", "create_pdf"]);
+
+const MAX_IMAGE_BYTES = 4_000_000;
+const MAX_PDF_BYTES = 20_000_000;
+const MAX_STORED_BASE64_CHARS = 4_000_000;
+
+function cleanMediaPath(value: unknown): string {
+  const path = typeof value === "string" ? value.trim().replace(/\\/g, "/").replace(/^\.\//, "") : "";
+  if (!path || path.startsWith("/") || path.split("/").includes("..") || path.includes("\u0000")) {
+    throw new Error("Paths must stay inside the project root.");
+  }
+  if (path.length > 240) throw new Error("File path is too long.");
+  return path;
+}
+
+function slugify(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "document";
+}
+
+/** Destination path for a media mutation, honoring an explicit input path. */
+export function defaultMediaPath(name: string, input: Record<string, unknown>): string {
+  if (typeof input.path === "string" && input.path.trim()) return cleanMediaPath(input.path);
+  if (name === "generate_image") {
+    const prompt = typeof input.prompt === "string" ? input.prompt : "image";
+    return `assets/generated-${slugify(prompt)}.png`;
+  }
+  const title = typeof input.title === "string" && input.title.trim() ? input.title : "document";
+  return `docs/${slugify(title)}.pdf`;
+}
+
+async function oneProjectFile(projectId: string, path: string) {
+  const [file] = await db
+    .select()
+    .from(projectFiles)
+    .where(and(eq(projectFiles.projectId, projectId), eq(projectFiles.path, path)))
+    .limit(1);
+  return file ?? null;
+}
+
+function mimeForPath(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" } as Record<string, string>)[ext] ?? "image/png";
+}
+
+/** Decode stored file content that may be base64:-prefixed, a data URL, or raw base64. */
+function decodeStoredBinary(content: string, path: string): { bytes: Buffer; mime: string } {
+  let data = content.trim();
+  let mime = mimeForPath(path);
+  const dataUrl = data.match(/^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]*)$/);
+  if (dataUrl) {
+    mime = dataUrl[1] || mime;
+    data = dataUrl[2];
+  } else if (data.startsWith("base64:")) {
+    data = data.slice("base64:".length);
+  }
+  data = data.replace(/\s+/g, "");
+  if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+    throw new Error(`${path} does not contain decodable binary content. Save images/PDFs with generate_image/create_pdf or upload them as attachments.`);
+  }
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.length > MAX_IMAGE_BYTES * 2) throw new Error(`${path} is too large to process (${bytes.length} bytes).`);
+  return { bytes, mime };
+}
+
+function sniffImageMime(bytes: Buffer): string | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 6 && bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") return "image/webp";
+  if (bytes.length >= 6 && bytes.toString("latin1", 0, 6).startsWith("GIF")) return "image/gif";
+  return null;
+}
+
+async function fetchBinaryUrl(rawUrl: string, signal: AbortSignal | undefined, kind: "image" | "pdf"): Promise<Buffer> {
+  const url = assertFetchableUrl(rawUrl);
+  const timeout = kind === "image" ? 30_000 : 45_000;
+  const cap = kind === "image" ? MAX_IMAGE_BYTES : MAX_PDF_BYTES;
+  const { signal: combined, cleanup } = signalWithTimeout(signal, timeout);
+  try {
+    const { response } = await fetchOutboundDetailed(url, { signal: combined, cache: "no-store" }, { maxRedirects: 5 });
+    if (!response.ok) throw new Error(`Remote server returned ${response.status} for ${rawUrl}.`);
+    const declared = Number(response.headers.get("content-length") ?? "");
+    if (Number.isFinite(declared) && declared > cap) throw new Error(`Remote ${kind} is too large (${declared} bytes).`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > cap) throw new Error(`Remote ${kind} is too large (${bytes.length} bytes).`);
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (kind === "image" && !contentType.includes("image/") && !sniffImageMime(bytes)) {
+      throw new Error("That URL did not return an image.");
+    }
+    if (kind === "pdf" && !contentType.includes("pdf") && bytes.toString("latin1", 0, 5) !== "%PDF-") {
+      throw new Error("That URL did not return a PDF.");
+    }
+    return bytes;
+  } finally {
+    cleanup();
+  }
+}
+
+type ImageSource = { dataB64: string; mime: string; label: string };
+
+async function resolveImageSource(projectId: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<ImageSource> {
+  const hasPath = typeof input.path === "string" && input.path.trim();
+  const hasUrl = typeof input.url === "string" && input.url.trim();
+  if (hasPath === hasUrl) throw new Error("Provide exactly one of path or url.");
+  if (hasPath) {
+    const path = cleanMediaPath(input.path);
+    const file = await oneProjectFile(projectId, path);
+    if (!file) throw new Error(`File not found: ${path}`);
+    const { bytes, mime } = decodeStoredBinary(file.content, path);
+    return { dataB64: bytes.toString("base64"), mime, label: path };
+  }
+  const url = (input.url as string).trim();
+  const bytes = await fetchBinaryUrl(url, signal, "image");
+  return { dataB64: bytes.toString("base64"), mime: sniffImageMime(bytes) ?? "image/png", label: url };
+}
+
+async function callVision(connection: ProviderConnection, prompt: string, images: ImageSource[], signal?: AbortSignal): Promise<string> {
+  const content: unknown[] = [{ type: "text", text: prompt }];
+  for (const image of images) {
+    if (connection.protocol === "anthropic") {
+      content.push({ type: "image", source: { type: "base64", media_type: image.mime, data: image.dataB64 } });
+    } else {
+      content.push({ type: "image_url", image_url: { url: `data:${image.mime};base64,${image.dataB64}` } });
+    }
+  }
+  const reply = await callProvider(connection, {
+    system: "You are a precise vision assistant. Answer from the image itself; say plainly when something is not readable.",
+    messages: [{ role: "user", content }],
+    maxTokens: 2500,
+    signal,
+  });
+  return reply.text.trim() || "(The vision model returned no text.)";
+}
+
+export type MediaToolContext = { connection: ProviderConnection; signal?: AbortSignal };
+
+export async function executeMediaReadTool(
+  projectId: string,
+  name: string,
+  input: Record<string, unknown>,
+  context: MediaToolContext,
+): Promise<string> {
+  if (name === "analyze_image" || name === "ocr_image") {
+    const image = await resolveImageSource(projectId, input, context.signal);
+    if (name === "ocr_image") {
+      const language = typeof input.language === "string" && input.language.trim() ? input.language.trim() : null;
+      const prompt = `Transcribe ALL text visible in this image (${image.label}) verbatim${language ? ` (expected language: ${language})` : ""}. Preserve line breaks and reading order. Output only the transcription, with no commentary. Mark illegible runs as [illegible].`;
+      return await callVision(context.connection, prompt, [image], context.signal);
+    }
+    const question = typeof input.question === "string" && input.question.trim()
+      ? input.question.trim().slice(0, 1000)
+      : "Describe this image in detail: what it shows, any text, objects, layout, and notable details.";
+    return await callVision(context.connection, `Image source: ${image.label}\nQuestion: ${question}`, [image], context.signal);
+  }
+  if (name === "read_pdf") {
+    const hasPath = typeof input.path === "string" && input.path.trim();
+    const hasUrl = typeof input.url === "string" && input.url.trim();
+    if (hasPath === hasUrl) throw new Error("Provide exactly one of path or url.");
+    let bytes: Buffer;
+    let label: string;
+    if (hasPath) {
+      const path = cleanMediaPath(input.path);
+      const file = await oneProjectFile(projectId, path);
+      if (!file) throw new Error(`File not found: ${path}`);
+      bytes = decodeStoredBinary(file.content, path).bytes;
+      label = path;
+    } else {
+      label = (input.url as string).trim();
+      bytes = await fetchBinaryUrl(label, context.signal, "pdf");
+    }
+    const maxPages = typeof input.maxPages === "number" && Number.isFinite(input.maxPages)
+      ? Math.min(20, Math.max(1, Math.floor(input.maxPages)))
+      : 10;
+    const extracted = await extractPdfText(new Uint8Array(bytes), maxPages);
+    const hasText = extracted.text.replace(/--- Page \d+ ---/g, "").trim().length > 0
+      && !extracted.text.includes("(no extractable text on this page)") || extracted.text.trim().length > 200;
+    const note = hasText
+      ? ""
+      : "\n\nNote: little or no text layer was found. This looks like a scanned/image PDF; render pages to images and use ocr_image for those.";
+    return `PDF: ${label}\nPages: ${extracted.pages}${extracted.truncated ? " (output truncated)" : ""}\n\n${extracted.text}${note}`;
+  }
+  throw new Error(`Unknown media tool: ${name}`);
+}
+
+/** Human-readable approval preview for generate_image / create_pdf (never includes base64). */
+export async function previewMediaMutation(
+  projectId: string,
+  name: string,
+  input: Record<string, unknown>,
+): Promise<{ path: string; before: string | null; after: string; diff: string }> {
+  const path = defaultMediaPath(name, input);
+  const existing = await oneProjectFile(projectId, path);
+  const before = existing ? (existing.content.startsWith("base64:") ? `[binary content, ${existing.content.length} chars]` : existing.content) : null;
+  let after: string;
+  if (name === "generate_image") {
+    const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+    if (!prompt) throw new Error("generate_image requires a prompt.");
+    after = `Generate an image (${typeof input.model === "string" && input.model.trim() ? input.model.trim() : "gpt-image-1"}) and save it to ${path}:\n\n${prompt.slice(0, 2000)}`;
+  } else {
+    const content = typeof input.content === "string" ? input.content : "";
+    if (!content.trim()) throw new Error("create_pdf requires non-empty content.");
+    if (content.length > 60_000) throw new Error("Keep PDF content under 60,000 characters per call.");
+    const title = typeof input.title === "string" && input.title.trim() ? input.title.trim() : undefined;
+    after = `Create a PDF at ${path}${title ? ` titled "${title}"` : ""} from this text:\n\n${content.slice(0, 4000)}`;
+  }
+  return {
+    path,
+    before,
+    after,
+    diff: `${before === null ? "Create" : "Replace"} ${path}\n\n${after}`,
+  };
+}
+
+async function upsertBinaryFile(projectId: string, path: string, dataB64: string): Promise<void> {
+  const content = `base64:${dataB64}`;
+  if (content.length > MAX_STORED_BASE64_CHARS) throw new Error("Generated file is too large to store in the project (over ~3 MB encoded).");
+  const existing = await oneProjectFile(projectId, path);
+  if (existing) {
+    await db.update(projectFiles).set({ content, updatedAt: new Date() }).where(eq(projectFiles.id, existing.id));
+  } else {
+    await db.insert(projectFiles).values({ projectId, path, content });
+  }
+}
+
+/** Execute an approved generate_image/create_pdf: calls the provider/filesystem and stores the result. */
+export async function commitMediaMutation(
+  projectId: string,
+  name: string,
+  input: Record<string, unknown>,
+  context: MediaToolContext,
+): Promise<string> {
+  const path = defaultMediaPath(name, input);
+  if (name === "create_pdf") {
+    const content = typeof input.content === "string" ? input.content : "";
+    if (!content.trim()) throw new Error("create_pdf requires non-empty content.");
+    const title = typeof input.title === "string" ? input.title : "";
+    const bytes = createPdfBytes(title, content);
+    await upsertBinaryFile(projectId, path, bytes.toString("base64"));
+    return `Created PDF ${path} (${bytes.length} bytes). Open it in the Files tab to preview/download.`;
+  }
+  if (name === "generate_image") {
+    const { connection } = context;
+    if (connection.protocol !== "openai") {
+      throw new Error("Image generation requires an OpenAI-compatible provider (Anthropic Messages API has no image endpoint). Switch the provider or use analyze_image/ocr_image instead.");
+    }
+    const prompt = typeof input.prompt === "string" ? input.prompt.trim().slice(0, 2000) : "";
+    if (!prompt) throw new Error("generate_image requires a prompt.");
+    const model = typeof input.model === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(input.model.trim()) ? input.model.trim() : "gpt-image-1";
+    const size = typeof input.size === "string" && ["1024x1024", "1024x1792", "1792x1024"].includes(input.size) ? input.size : "1024x1024";
+    const endpoint = `${connection.baseUrl.replace(/\/+$/, "")}/images/generations`;
+    const { signal: combined, cleanup } = signalWithTimeout(context.signal, 120_000);
+    let response: Response;
+    try {
+      response = await fetchOutbound(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` },
+        body: JSON.stringify({ model, prompt, size, n: 1 }),
+        signal: combined,
+        cache: "no-store",
+      }, { allowPrivate: privateOutboundAllowed("provider"), label: "Image generation endpoint" });
+    } finally {
+      cleanup();
+    }
+    const text = await response.text();
+    if (!response.ok) throw new Error(`Image generation failed with HTTP ${response.status}: ${text.slice(0, 400)}`);
+    let parsed: { data?: Array<{ b64_json?: string; url?: string }> };
+    try {
+      parsed = JSON.parse(text) as typeof parsed;
+    } catch {
+      throw new Error("Image generation returned an unreadable response.");
+    }
+    const first = parsed.data?.[0];
+    if (!first) throw new Error("Image generation returned no image data.");
+    let dataB64: string;
+    if (first.b64_json) {
+      dataB64 = first.b64_json;
+    } else if (first.url) {
+      const bytes = await fetchBinaryUrl(first.url, context.signal, "image");
+      dataB64 = bytes.toString("base64");
+    } else {
+      throw new Error("Image generation returned neither base64 data nor a URL.");
+    }
+    await upsertBinaryFile(projectId, path, dataB64);
+    return `Generated image saved to ${path} (${model}, ${size}). Open it in the Files tab to view/download.`;
+  }
+  throw new Error(`Unknown media mutation: ${name}`);
+}

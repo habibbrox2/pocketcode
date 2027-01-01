@@ -4,6 +4,10 @@ export type AppPreferences = {
   appLock: boolean;
   connectorDiscovery: boolean;
   webSearch: boolean;
+  exaSearch: boolean;
+  exaApiKey: string;
+  imageTools: boolean;
+  pdfTools: boolean;
   inlineVisualizations: boolean;
   fileTools: boolean;
   codeSandbox: boolean;
@@ -31,6 +35,10 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   appLock: false,
   connectorDiscovery: true,
   webSearch: false,
+  exaSearch: false,
+  exaApiKey: "",
+  imageTools: false,
+  pdfTools: true,
   inlineVisualizations: true,
   fileTools: true,
   codeSandbox: false,
@@ -55,11 +63,14 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
 export function sanitizePreferences(input: Record<string, unknown>, current: AppPreferences): AppPreferences {
   const next = { ...current };
   const booleanKeys = [
-    "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "inlineVisualizations",
+    "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "exaSearch", "imageTools", "pdfTools", "inlineVisualizations",
     "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked", "liveTranscript",
     "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory",
   ] as const;
   for (const key of booleanKeys) if (typeof input[key] === "boolean") next[key] = input[key];
+  if (typeof input.exaApiKey === "string" && input.exaApiKey.trim().length <= 128 && !/\s/.test(input.exaApiKey.trim())) {
+    next.exaApiKey = input.exaApiKey.trim();
+  }
   if (["auto", "on_demand", "always"].includes(String(input.toolAccess))) next.toolAccess = input.toolAccess as AppPreferences["toolAccess"];
   if (["rounded", "buttery", "airy", "classy", "grounded"].includes(String(input.voicePreset))) next.voicePreset = input.voicePreset as AppPreferences["voicePreset"];
   if (typeof input.voiceLanguage === "string" && /^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(input.voiceLanguage)) next.voiceLanguage = input.voiceLanguage;

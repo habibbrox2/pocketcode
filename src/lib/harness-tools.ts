@@ -1,9 +1,10 @@
 import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { projectFiles } from "@/db/schema";
+import { MEDIA_MUTATING_TOOL_NAMES, previewMediaMutation } from "./media-tools";
 import type { ProviderTool } from "./provider";
 
-export const MUTATING_TOOLS = new Set(["write_file", "patch_file", "delete_file"]);
+export const MUTATING_TOOLS = new Set(["write_file", "patch_file", "delete_file", ...MEDIA_MUTATING_TOOL_NAMES]);
 
 export const HARNESS_TOOLS: ProviderTool[] = [
   {
@@ -211,6 +212,10 @@ export async function executeReadTool(
     const path = cleanPath(input.path);
     const file = await oneFile(projectId, path);
     if (!file) throw new Error(`File not found: ${path}`);
+    if (file.content.startsWith("base64:")) {
+      const kind = path.toLowerCase().endsWith(".pdf") ? "read_pdf" : "analyze_image/ocr_image";
+      return `${path} is a binary file (${file.content.length} encoded chars). Use ${kind} to inspect it instead of reading raw bytes.`;
+    }
     const start = typeof input.startLine === "number" ? Math.floor(input.startLine) : 1;
     const end = typeof input.endLine === "number" ? Math.floor(input.endLine) : undefined;
     return `${path}\n${lineNumbered(file.content, start, end)}`;
@@ -288,6 +293,9 @@ export async function executeReadTool(
 }
 
 export async function previewMutation(projectId: string, name: string, input: Record<string, unknown>) {
+  if (MEDIA_MUTATING_TOOL_NAMES.has(name)) {
+    return previewMediaMutation(projectId, name, input);
+  }
   const path = cleanPath(input.path);
   const file = await oneFile(projectId, path);
   let after: string | null = null;
@@ -322,6 +330,9 @@ export async function previewMutation(projectId: string, name: string, input: Re
 }
 
 export async function commitMutation(projectId: string, name: string, input: Record<string, unknown>) {
+  if (MEDIA_MUTATING_TOOL_NAMES.has(name)) {
+    throw new Error(`${name} is committed via commitMediaMutation (agent resolve path), not the text-file commit.`);
+  }
   const preview = await previewMutation(projectId, name, input);
   if (preview.before === preview.after) return `${preview.path}: no content change.`;
   if (name === "delete_file") {
