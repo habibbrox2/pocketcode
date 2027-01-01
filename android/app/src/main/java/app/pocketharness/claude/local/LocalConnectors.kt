@@ -175,7 +175,8 @@ object LocalConnectors {
                 "image" -> parts.add("[image returned by remote tool: ${part.str("mimeType", "image")} ${part.str("data").length} chars]")
                 "resource" -> {
                     val resource = part.obj("resource")
-                    parts.add(resource?.str("text")?.takeIf { it.isNotBlank() } ?: "Remote resource ${resource?.str("uri", "").ifBlank { "(unnamed)" }}")
+                    val uriText = resource?.str("uri")?.ifBlank { "(unnamed)" } ?: "(unnamed)"
+                    parts.add(resource?.str("text")?.takeIf { it.isNotBlank() } ?: "Remote resource $uriText")
                 }
                 else -> parts.add(part.toString())
             }

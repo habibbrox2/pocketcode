@@ -115,7 +115,7 @@ object LocalProviderClient {
                 return body
             }
         } catch (error: IOException) {
-            if (call.isCanceled || isCancelled()) throw ProviderCancelledException()
+            if (call.isCanceled() || isCancelled()) throw ProviderCancelledException()
             throw IllegalStateException("Provider request failed: ${error.message ?: "network error"}")
         } finally {
             unregisterCall(call)

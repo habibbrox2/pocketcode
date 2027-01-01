@@ -376,9 +376,9 @@ private fun oauthStart(body: JsonObject): JsonObject {
             registrationEndpoint,
             buildJsonObject {
                 put("client_name", "PocketCode")
-                put("redirect_uris", buildJsonArray { add(redirectUri) })
-                put("grant_types", buildJsonArray { add("authorization_code"); add("refresh_token") })
-                put("response_types", buildJsonArray { add("code") })
+                put("redirect_uris", buildJsonArray { add(JsonPrimitive(redirectUri)) })
+                put("grant_types", buildJsonArray { add(JsonPrimitive("authorization_code")); add(JsonPrimitive("refresh_token")) })
+                put("response_types", buildJsonArray { add(JsonPrimitive("code")) })
                 put("token_endpoint_auth_method", "none")
             },
         )
@@ -411,7 +411,7 @@ private fun oauthStart(body: JsonObject): JsonObject {
     }
 }
 
-private fun oauthComplete(store: LocalStore, body: JsonObject): JsonObject {
+private suspend fun oauthComplete(store: LocalStore, body: JsonObject): JsonObject {
     val tokenEndpoint = validateOAuthEndpoint(bodyString(body, "tokenEndpoint", 500), "Token endpoint")
     val endpoint = validateOAuthEndpoint(bodyString(body, "endpoint", 500))
     val callbackUrl = body.strOrNull("callbackUrl") ?: body.strOrNull("url") ?: ""
