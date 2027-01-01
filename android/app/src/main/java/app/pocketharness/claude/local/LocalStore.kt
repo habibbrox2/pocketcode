@@ -163,6 +163,22 @@ class LocalStore(context: Context) {
         put("exaApiKey", "")
         put("imageTools", false)
         put("pdfTools", true)
+        put("dataTools", true)
+        put("searchApiTools", false)
+        put("voiceTools", false)
+        put("sqlTools", false)
+        put("sqlConnectionString", "")
+        put("braveApiKey", "")
+        put("tavilyApiKey", "")
+        put("serperApiKey", "")
+        put("firecrawlApiKey", "")
+        put("serpapiApiKey", "")
+        put("openWeatherApiKey", "")
+        put("giphyApiKey", "")
+        put("unsplashApiKey", "")
+        put("elevenLabsApiKey", "")
+        put("cartesiaApiKey", "")
+        put("searxngUrl", "")
         put("inlineVisualizations", true)
         put("fileTools", true)
         put("codeSandbox", false)
@@ -198,13 +214,34 @@ class LocalStore(context: Context) {
             "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "exaSearch", "imageTools", "pdfTools", "inlineVisualizations",
             "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked",
             "liveTranscript", "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory",
+            "dataTools", "searchApiTools", "voiceTools", "sqlTools",
         ).forEach { key ->
             val value = input[key] as? JsonPrimitive
             if (value != null && value.booleanOrNull != null) merged[key] = JsonPrimitive(value.booleanOrNull!!)
         }
-        (input["exaApiKey"] as? JsonPrimitive)?.contentOrNull
-            ?.trim()?.takeIf { it.length <= 128 && it.none(Char::isWhitespace) }
-            ?.let { merged["exaApiKey"] = JsonPrimitive(it) }
+        listOf(
+            "exaApiKey", "braveApiKey", "tavilyApiKey", "serperApiKey", "firecrawlApiKey", "serpapiApiKey",
+            "openWeatherApiKey", "giphyApiKey", "unsplashApiKey", "elevenLabsApiKey", "cartesiaApiKey",
+        ).forEach { key ->
+            (input[key] as? JsonPrimitive)?.contentOrNull
+                ?.trim()?.takeIf { it.length <= 128 && it.none(Char::isWhitespace) }
+                ?.let { merged[key] = JsonPrimitive(it) }
+        }
+        (input["searxngUrl"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { candidate ->
+                candidate.length <= 300 &&
+                    candidate.none(Char::isWhitespace) &&
+                    try {
+                        val parsed = java.net.URL(candidate)
+                        parsed.protocol == "http" || parsed.protocol == "https"
+                    } catch (error: Exception) {
+                        false
+                    }
+            }
+            ?.let { merged["searxngUrl"] = JsonPrimitive(it.removeSuffix("/")) }
+        (input["sqlConnectionString"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { it.length <= 1024 && it.none(Char::isWhitespace) && (it.startsWith("postgres://") || it.startsWith("postgresql://")) }
+            ?.let { merged["sqlConnectionString"] = JsonPrimitive(it) }
         listOf("toolAccess", "voicePreset", "voiceLanguage", "dictationLanguage").forEach { key ->
             (input[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.length <= 80 }?.let { merged[key] = JsonPrimitive(it) }
         }

@@ -34,11 +34,21 @@ Rules:
 - Keep responses concise on a phone: explain what changed, identify paths, report checks honestly, and mention remaining risks.
 - Call one tool at a time when practical. Never repeat a rejected mutation unless the user asks."""
 
-private val MUTATING_TOOLS = setOf("write_file", "patch_file", "delete_file", "generate_image", "create_pdf")
+private val MUTATING_TOOLS = setOf("write_file", "patch_file", "delete_file", "generate_image", "create_pdf", "sql_query", "text_to_speech")
 
 /** Mutations gated by their own capability toggles (imageTools/pdfTools), not fileTools. */
 private val MEDIA_MUTATING_TOOL_NAMES = setOf("generate_image", "create_pdf")
 private val MEDIA_READ_TOOL_NAMES = setOf("analyze_image", "ocr_image", "read_pdf")
+
+/** Approval-gated tool-pack mutations (their own toggles: sqlTools / voiceTools). */
+private val TOOL_PACK_MUTATING_TOOL_NAMES = setOf("sql_query", "text_to_speech")
+private val DATA_TOOL_NAMES = setOf("calculator", "analyze_table")
+private val RESEARCH_TOOL_NAMES = setOf(
+    "wikipedia_search", "wikipedia_page", "arxiv_search", "pubmed_search", "hackernews_search",
+    "stock_quote", "extract_article", "crawl_website", "youtube_info", "youtube_transcript",
+    "searxng_search", "brave_search", "tavily_search", "serper_search", "serpapi_search",
+    "firecrawl_scrape", "weather", "giphy_search", "unsplash_search",
+)
 
 private val BASE_TOOLS: List<LocalProviderTool> = listOf(
     LocalProviderTool(
@@ -225,6 +235,164 @@ private val PDF_MUTATION_TOOLS: List<LocalProviderTool> = listOf(
         }, listOf("content")),
     ),
 )
+
+private val DATA_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "calculator",
+        "Evaluate an arithmetic expression safely (no code execution). Supports + - * / % ^ parentheses, constants pi/e/tau, and functions sqrt, abs, floor, ceil, round, min, max, pow, exp, ln, log (base 10), log2, sin, cos, tan (radians). Example: sqrt(144) + 2^10.",
+        toolObjectSchema(buildJsonObject { put("expression", toolProp("string")) }, listOf("expression")),
+    ),
+    LocalProviderTool(
+        "analyze_table",
+        "Analyze a CSV or JSON (array of objects) project file: row/column counts, inferred column types, numeric statistics (min/max/sum/mean/median), distinct counts, and a preview of the first rows. Use this for spreadsheets/exports saved in the project.",
+        toolObjectSchema(buildJsonObject { put("path", toolProp("string")) }, listOf("path")),
+    ),
+)
+
+private val SQL_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "sql_query",
+        "Run a single read-only SQL statement (SELECT or WITH ... SELECT) against the user-configured external Postgres database. Requires approval showing the exact SQL. Writes, DDL, multiple statements, and comment tricks are rejected. Results are capped at 200 rows.",
+        toolObjectSchema(buildJsonObject { put("sql", toolProp("string")) }, listOf("sql")),
+    ),
+)
+
+private val VOICE_MUTATION_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "text_to_speech",
+        "Generate spoken audio from text with ElevenLabs or Cartesia (free-tier key configured in Capabilities) and save it as an audio file in the project (default audio/<slug>.mp3). Requires approval because it spends provider credits. Optional voiceId/modelId/provider overrides are supported.",
+        toolObjectSchema(buildJsonObject {
+            put("text", toolProp("string")); put("path", toolProp("string")); put("voiceId", toolProp("string"))
+            put("modelId", toolProp("string")); put("provider", toolProp("string"))
+        }, listOf("text")),
+    ),
+)
+
+private val RESEARCH_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "wikipedia_search",
+        "Search Wikipedia (no API key). Returns matching article titles, short descriptions, and URLs.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "wikipedia_page",
+        "Fetch the plain-text intro/full extract of a Wikipedia article by exact title (e.g. \"Dhaka\"). Use wikipedia_search first if unsure of the title.",
+        toolObjectSchema(buildJsonObject { put("title", toolProp("string")) }, listOf("title")),
+    ),
+    LocalProviderTool(
+        "arxiv_search",
+        "Search arXiv research papers (no API key). Returns titles, arXiv links, publish dates, authors, and abstracts.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("maxResults", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "pubmed_search",
+        "Search PubMed biomedical literature (no API key). Returns titles, journals, publication dates, and authors for matching papers.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("maxResults", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "hackernews_search",
+        "Hacker News via the Algolia API (no key). mode=search (default, needs query), top (front page), or new (latest stories). Returns titles, links, points, and comment counts.",
+        toolObjectSchema(buildJsonObject {
+            put("query", toolProp("string")); put("mode", toolProp("string")); put("limit", toolProp("integer"))
+        }),
+    ),
+    LocalProviderTool(
+        "stock_quote",
+        "Yahoo Finance quote for a ticker symbol (e.g. AAPL, BRK.B, ^GSPC): current price, change vs previous close, day/52-week ranges, and recent daily closes. No API key; the unofficial chart endpoint occasionally rate-limits.",
+        toolObjectSchema(buildJsonObject { put("symbol", toolProp("string")); put("range", toolProp("string")) }, listOf("symbol")),
+    ),
+    LocalProviderTool(
+        "extract_article",
+        "Fetch a web page and extract just the main article text (nav/ads/footers stripped, best article block chosen). Better than web_fetch for news/blog posts.",
+        toolObjectSchema(buildJsonObject { put("url", toolProp("string")) }, listOf("url")),
+    ),
+    LocalProviderTool(
+        "crawl_website",
+        "Bounded crawl starting at a URL: follows links (same domain by default, max 10 pages) and returns each page's title plus a text excerpt. Use for small sites/docs sections.",
+        toolObjectSchema(buildJsonObject {
+            put("url", toolProp("string")); put("maxPages", toolProp("integer")); put("includeExternal", toolProp("boolean"))
+        }, listOf("url")),
+    ),
+    LocalProviderTool(
+        "youtube_info",
+        "Get a YouTube video's title, channel, and thumbnail via the public oEmbed endpoint (no API key).",
+        toolObjectSchema(buildJsonObject { put("url", toolProp("string")) }, listOf("url")),
+    ),
+    LocalProviderTool(
+        "youtube_transcript",
+        "Fetch a YouTube video's caption transcript (best effort via the public timedtext endpoint; some videos block automated caption access and will error). Optional language code hint like en or bn.",
+        toolObjectSchema(buildJsonObject { put("url", toolProp("string")); put("language", toolProp("string")) }, listOf("url")),
+    ),
+)
+
+private val SEARXNG_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "searxng_search",
+        "Search via your self-hosted SearXNG instance (configured in Capabilities). Returns titles, URLs, and snippets. The instance must have the JSON format enabled.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("categories", toolProp("string")) }, listOf("query")),
+    ),
+)
+
+private val SEARCH_API_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "brave_search",
+        "Brave Search API (free tier key required, configured in Capabilities). Returns web results with snippets.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("count", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "tavily_search",
+        "Tavily search API (free tier key required): web search tuned for AI agents, with an optional synthesized answer and result excerpts.",
+        toolObjectSchema(buildJsonObject {
+            put("query", toolProp("string")); put("maxResults", toolProp("integer")); put("includeAnswer", toolProp("boolean"))
+        }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "serper_search",
+        "Serper.dev Google search (free tier key required). type=search (default) or type=news.",
+        toolObjectSchema(buildJsonObject {
+            put("query", toolProp("string")); put("type", toolProp("string")); put("count", toolProp("integer"))
+        }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "serpapi_search",
+        "SerpApi Google search (free tier key required). Returns organic results with snippets.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("num", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "firecrawl_scrape",
+        "Scrape a URL with Firecrawl (free tier key required): renders JavaScript and returns clean Markdown. Use when web_fetch/web_scrape fail on JS-heavy pages.",
+        toolObjectSchema(buildJsonObject { put("url", toolProp("string")) }, listOf("url")),
+    ),
+    LocalProviderTool(
+        "weather",
+        "Current weather from OpenWeather (free tier key required) by city name, or by latitude/longitude. Returns temperature, conditions, humidity, and wind.",
+        toolObjectSchema(buildJsonObject {
+            put("city", toolProp("string")); put("latitude", toolProp("number")); put("longitude", toolProp("number"))
+        }),
+    ),
+    LocalProviderTool(
+        "giphy_search",
+        "Search Giphy GIFs (free tier key required). Returns GIF page links and direct image URLs you can share or reference.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "unsplash_search",
+        "Search Unsplash photos (free tier access key required). Returns photo pages, direct image URLs, and photographer credits.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+)
+
+private fun searchApiPreferenceKey(toolName: String): String? = when (toolName) {
+    "brave_search" -> "braveApiKey"
+    "tavily_search" -> "tavilyApiKey"
+    "serper_search" -> "serperApiKey"
+    "serpapi_search" -> "serpapiApiKey"
+    "firecrawl_scrape" -> "firecrawlApiKey"
+    "weather" -> "openWeatherApiKey"
+    "giphy_search" -> "giphyApiKey"
+    "unsplash_search" -> "unsplashApiKey"
+    else -> null
+}
 
 private fun cleanPath(value: JsonElement?): String {
     val path = (value as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().replace('\\', '/').removePrefix("./")
@@ -662,7 +830,17 @@ class LocalAgentEngine(private val store: LocalStore) {
                 addAll(PDF_MUTATION_TOOLS)
             }
         }
-        val tools = if (directChat) emptyList() else fileTools + webToolList + exaToolList + mediaToolList + connectorTools
+        val dataToolList = if (!directChat && preferences.bool("dataTools", true)) DATA_TOOLS else emptyList()
+        val researchToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("webSearch", false) && toolAccess != "on_demand") RESEARCH_TOOLS else emptyList()
+        val searxngToolList = if (researchToolList.isNotEmpty() && preferences.str("searxngUrl").isNotBlank()) SEARXNG_TOOLS else emptyList()
+        val searchApiToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("searchApiTools", false) && toolAccess != "on_demand") {
+            SEARCH_API_TOOLS.filter { tool -> searchApiPreferenceKey(tool.name)?.let { preferences.str(it).isNotBlank() } == true }
+        } else {
+            emptyList()
+        }
+        val sqlToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("sqlTools", false) && preferences.str("sqlConnectionString").isNotBlank()) SQL_TOOLS else emptyList()
+        val voiceToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("voiceTools", false) && (preferences.str("elevenLabsApiKey").isNotBlank() || preferences.str("cartesiaApiKey").isNotBlank())) VOICE_MUTATION_TOOLS else emptyList()
+        val tools = if (directChat) emptyList() else fileTools + dataToolList + webToolList + exaToolList + researchToolList + searxngToolList + searchApiToolList + mediaToolList + sqlToolList + voiceToolList + connectorTools
         val pendingRecovery = state["pendingResults"] as? JsonArray
         if (pendingRecovery != null && pendingRecovery.isNotEmpty()) {
             state["messages"] = appendToolResults(connection.protocol, state["messages"] as JsonArray, pendingRecovery)
@@ -763,7 +941,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                 )
                 val remoteRef = connectorRefs.firstOrNull { it.providerName == call.name }
                 val remoteNeedsApproval = remoteRef != null && !remoteRef.tool.bool("readOnly")
-                if ((call.name in MUTATING_TOOLS && (call.name in MEDIA_MUTATING_TOOL_NAMES || preferences.bool("fileTools", true))) || remoteNeedsApproval) {
+                if ((call.name in MUTATING_TOOLS && (call.name in MEDIA_MUTATING_TOOL_NAMES || call.name in TOOL_PACK_MUTATING_TOOL_NAMES || preferences.bool("fileTools", true))) || remoteNeedsApproval) {
                     try {
                         val preview = if (remoteNeedsApproval) {
                             buildJsonObject {
@@ -814,6 +992,10 @@ class LocalAgentEngine(private val store: LocalStore) {
                             toolName = remoteRef.tool.str("name"),
                             input = call.input,
                         )
+                    } else if (call.name in RESEARCH_TOOL_NAMES) {
+                        executeResearchTool(call.name, call.input, preferences)
+                    } else if (call.name in DATA_TOOL_NAMES) {
+                        executeDataTool(session.str("projectId"), call.name, call.input)
                     } else if (call.name in MEDIA_READ_TOOL_NAMES) {
                         executeMediaReadTool(session.str("projectId"), call.name, call.input, connection)
                     } else if (call.name == "exa_search") {
@@ -883,6 +1065,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         val session = store.get("session", run.str("sessionId")) ?: throw IllegalArgumentException("Session not found.")
         val provider = store.get("provider", run.str("providerId")) ?: throw IllegalArgumentException("Provider not found.")
         val protocol = provider.str("protocol", "openai")
+        val preferences = store.preferences()
         val pending = store.list("toolAction")
             .filter { it.str("runId") == runId && it.str("status") == "pending" }
             .sortedBy { it.str("createdAt") }
@@ -940,6 +1123,10 @@ class LocalAgentEngine(private val store: LocalStore) {
                         )
                     } else if (toolName in MEDIA_MUTATING_TOOL_NAMES) {
                         commitMediaMutation(session.str("projectId"), toolName, input, store.connection(provider))
+                    } else if (toolName == "text_to_speech") {
+                        commitVoiceMutationLocal(session.str("projectId"), input, preferences)
+                    } else if (toolName == "sql_query") {
+                        commitSqlQueryLocal(input, preferences.str("sqlConnectionString"))
                     } else {
                         commitMutation(session.str("projectId"), toolName, input)
                     }
@@ -1038,7 +1225,11 @@ class LocalAgentEngine(private val store: LocalStore) {
             val file = findFile(projectId, path) ?: throw IllegalArgumentException("File not found: $path")
             val stored = file.str("content")
             if (stored.startsWith("base64:")) {
-                val kind = if (path.lowercase().endsWith(".pdf")) "read_pdf" else "analyze_image/ocr_image"
+                val lowerPath = path.lowercase()
+                if (lowerPath.endsWith(".mp3") || lowerPath.endsWith(".wav") || lowerPath.endsWith(".m4a") || lowerPath.endsWith(".ogg") || lowerPath.endsWith(".opus")) {
+                    return "$path is a binary audio file (${stored.length} encoded chars). It can be played in the Files tab; there is no text-inspection tool for audio."
+                }
+                val kind = if (lowerPath.endsWith(".pdf")) "read_pdf" else "analyze_image/ocr_image"
                 return "$path is a binary file (${stored.length} encoded chars). Use $kind to inspect it instead of reading raw bytes."
             }
             val start = input.int("startLine", 1)
@@ -1113,6 +1304,16 @@ class LocalAgentEngine(private val store: LocalStore) {
 
     private suspend fun previewMutation(projectId: String, name: String, input: JsonObject): JsonObject {
         if (name in MEDIA_MUTATING_TOOL_NAMES) return previewMediaMutation(projectId, name, input)
+        if (name in TOOL_PACK_MUTATING_TOOL_NAMES) {
+            if (name == "sql_query") {
+                val sql = validateReadOnlySqlLocal(input.str("sql"))
+                return buildJsonObject {
+                    put("path", "external-database")
+                    put("diff", "Read-only SQL query against the configured external database (requires approval):\n\n$sql")
+                }
+            }
+            return previewVoiceMutationLocal(input)
+        }
         val path = cleanPath(input["path"])
         val file = findFile(projectId, path)
         var after: String? = null
@@ -1293,17 +1494,17 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
     }
 
-    private fun httpGetFollowingRedirects(startUrl: String, accept: String, maxBytes: Int): Triple<ByteArray, String, String> {
+    private fun httpGetFollowingRedirects(startUrl: String, accept: String, maxBytes: Int, headers: Map<String, String> = emptyMap()): Triple<ByteArray, String, String> {
         var current = assertPublicHttpUrl(startUrl).toString()
         var redirects = 0
         var result: Triple<ByteArray, String, String>? = null
         while (result == null) {
-            val request = Request.Builder()
+            val builder = Request.Builder()
                 .url(current)
                 .header("user-agent", "PocketHarness/1.0 (user-enabled research tool)")
                 .header("accept", accept)
-                .get()
-                .build()
+            headers.forEach { (name, value) -> builder.header(name, value) }
+            val request = builder.get().build()
             val response = try {
                 localHttpClient.newCall(request).execute()
             } catch (error: IOException) {
@@ -1542,6 +1743,1148 @@ class LocalAgentEngine(private val store: LocalStore) {
             }
         }.joinToString("\n\n")
         return "Exa results for $query:\n\n$formatted".take(30_000)
+    }
+
+    // ------------------------------------------------------------------
+    // Local data tools: calculator and CSV/JSON table analysis
+    // (parity with the web data-tools module).
+    // ------------------------------------------------------------------
+
+    private sealed class CalcToken {
+        data class Num(val value: Double) : CalcToken()
+        data class Ident(val value: String) : CalcToken()
+        data class Op(val value: String) : CalcToken()
+        object LParen : CalcToken()
+        object RParen : CalcToken()
+        object Comma : CalcToken()
+    }
+
+    private data class CalcFunctionSpec(val minArgs: Int, val maxArgs: Int, val fn: (List<Double>) -> Double)
+
+    private val calculatorConstants = mapOf("pi" to Math.PI, "e" to Math.E, "tau" to Math.PI * 2)
+    private val calculatorFunctions = mapOf(
+        "sqrt" to CalcFunctionSpec(1, 1) { args -> Math.sqrt(args[0]) },
+        "abs" to CalcFunctionSpec(1, 1) { args -> Math.abs(args[0]) },
+        "floor" to CalcFunctionSpec(1, 1) { args -> Math.floor(args[0]) },
+        "ceil" to CalcFunctionSpec(1, 1) { args -> Math.ceil(args[0]) },
+        "round" to CalcFunctionSpec(1, 2) { args ->
+            if (args.size == 1) {
+                Math.round(args[0]).toDouble()
+            } else {
+                val factor = Math.pow(10.0, Math.floor(args[1]))
+                Math.round(args[0] * factor) / factor
+            }
+        },
+        "min" to CalcFunctionSpec(1, 32) { args -> args.minOrNull() ?: 0.0 },
+        "max" to CalcFunctionSpec(1, 32) { args -> args.maxOrNull() ?: 0.0 },
+        "pow" to CalcFunctionSpec(2, 2) { args -> Math.pow(args[0], args[1]) },
+        "exp" to CalcFunctionSpec(1, 1) { args -> Math.exp(args[0]) },
+        "ln" to CalcFunctionSpec(1, 1) { args -> Math.log(args[0]) },
+        "log" to CalcFunctionSpec(1, 1) { args -> Math.log10(args[0]) },
+        "log2" to CalcFunctionSpec(1, 1) { args -> Math.log(args[0]) / Math.log(2.0) },
+        "sin" to CalcFunctionSpec(1, 1) { args -> Math.sin(args[0]) },
+        "cos" to CalcFunctionSpec(1, 1) { args -> Math.cos(args[0]) },
+        "tan" to CalcFunctionSpec(1, 1) { args -> Math.tan(args[0]) },
+    )
+
+    private fun formatCalculatorNumber(value: Double): String {
+        if (!value.isFinite()) return value.toString()
+        if (value == Math.floor(value) && Math.abs(value) < 1e15) return value.toLong().toString()
+        var formatted = String.format(java.util.Locale.US, "%.12g", value)
+        if (!formatted.contains('e') && !formatted.contains('E') && formatted.contains('.')) {
+            formatted = formatted.trimEnd('0').trimEnd('.')
+        }
+        return formatted
+    }
+
+    private fun tokenizeCalculator(source: String): List<CalcToken> {
+        val tokens = mutableListOf<CalcToken>()
+        var index = 0
+        val numberPattern = Regex("^(\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?")
+        val identPattern = Regex("^[A-Za-z_][A-Za-z0-9_]*")
+        while (index < source.length) {
+            val ch = source[index]
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') { index += 1; continue }
+            if ((ch in '0'..'9') || ch == '.') {
+                val match = numberPattern.find(source.substring(index))
+                    ?: throw IllegalArgumentException("Invalid number at position $index.")
+                tokens.add(CalcToken.Num(match.value.toDouble()))
+                index += match.value.length
+                continue
+            }
+            if ((ch in 'A'..'Z') || (ch in 'a'..'z') || ch == '_') {
+                val match = identPattern.find(source.substring(index))
+                    ?: throw IllegalArgumentException("Invalid name at position $index.")
+                tokens.add(CalcToken.Ident(match.value.lowercase()))
+                index += match.value.length
+                continue
+            }
+            when (ch) {
+                '(' -> { tokens.add(CalcToken.LParen); index += 1; continue }
+                ')' -> { tokens.add(CalcToken.RParen); index += 1; continue }
+                ',' -> { tokens.add(CalcToken.Comma); index += 1; continue }
+                '+', '-', '*', '/', '%', '^' -> { tokens.add(CalcToken.Op(ch.toString())); index += 1; continue }
+            }
+            throw IllegalArgumentException("Unexpected character \"$ch\" at position $index.")
+        }
+        return tokens
+    }
+
+    private fun evaluateCalculatorExpression(source: String): Double {
+        val tokens = tokenizeCalculator(source)
+        if (tokens.isEmpty()) throw IllegalArgumentException("Expression is empty.")
+        val parser = CalculatorParser(tokens)
+        return parser.parse()
+    }
+
+    private inner class CalculatorParser(private val tokens: List<CalcToken>) {
+        private var pos = 0
+
+        private fun peek(): CalcToken? = tokens.getOrNull(pos)
+
+        private fun describe(token: CalcToken?): String = when (token) {
+            null -> "end of expression"
+            is CalcToken.Num -> token.value.toString()
+            is CalcToken.Ident -> "\"" + token.value + "\""
+            is CalcToken.Op -> "\"" + token.value + "\""
+            CalcToken.LParen -> "\"(\""
+            CalcToken.RParen -> "\")\""
+            CalcToken.Comma -> "\",\""
+        }
+
+        fun parse(): Double {
+            val result = parseExpression(0)
+            if (pos < tokens.size) throw IllegalArgumentException("Unexpected " + describe(peek()) + " after the expression.")
+            if (!result.isFinite()) throw IllegalArgumentException("The expression does not produce a finite number.")
+            return result
+        }
+
+        private fun parseExpression(depth: Int): Double {
+            var left = parseTerm(depth)
+            while (true) {
+                val token = peek() as? CalcToken.Op ?: return left
+                if (token.value != "+" && token.value != "-") return left
+                pos += 1
+                val right = parseTerm(depth)
+                left = if (token.value == "+") left + right else left - right
+            }
+        }
+
+        private fun parseTerm(depth: Int): Double {
+            var left = parsePower(depth)
+            while (true) {
+                val token = peek() as? CalcToken.Op ?: return left
+                if (token.value != "*" && token.value != "/" && token.value != "%") return left
+                pos += 1
+                val right = parsePower(depth)
+                when (token.value) {
+                    "*" -> left *= right
+                    "/" -> {
+                        if (right == 0.0) throw IllegalArgumentException("Division by zero.")
+                        left /= right
+                    }
+                    else -> {
+                        if (right == 0.0) throw IllegalArgumentException("Modulo by zero.")
+                        left %= right
+                    }
+                }
+            }
+        }
+
+        private fun parsePower(depth: Int): Double {
+            val base = parseUnary(depth)
+            val token = peek() as? CalcToken.Op
+            if (token != null && token.value == "^") {
+                pos += 1
+                return Math.pow(base, parsePower(depth))
+            }
+            return base
+        }
+
+        private fun parseUnary(depth: Int): Double {
+            if (depth > 60) throw IllegalArgumentException("Expression is nested too deeply.")
+            val token = peek() as? CalcToken.Op
+            if (token != null && token.value == "-") { pos += 1; return -parseUnary(depth + 1) }
+            if (token != null && token.value == "+") { pos += 1; return parseUnary(depth + 1) }
+            return parsePrimary(depth)
+        }
+
+        private fun parsePrimary(depth: Int): Double {
+            val token = peek() ?: throw IllegalArgumentException("Unexpected end of expression.")
+            return when (token) {
+                is CalcToken.Num -> { pos += 1; token.value }
+                CalcToken.LParen -> {
+                    pos += 1
+                    val value = parseExpression(depth + 1)
+                    if (peek() != CalcToken.RParen) throw IllegalArgumentException("Expected \")\" but found " + describe(peek()) + ".")
+                    pos += 1
+                    value
+                }
+                is CalcToken.Ident -> {
+                    val name = token.value
+                    pos += 1
+                    if (peek() == CalcToken.LParen) {
+                        val spec = calculatorFunctions[name] ?: throw IllegalArgumentException("Unknown function \"" + name + "\".")
+                        pos += 1
+                        val args = mutableListOf<Double>()
+                        if (peek() != CalcToken.RParen) {
+                            while (true) {
+                                args.add(parseExpression(depth + 1))
+                                if (peek() != CalcToken.Comma) break
+                                pos += 1
+                            }
+                        }
+                        if (peek() != CalcToken.RParen) throw IllegalArgumentException("Expected \")\" after " + name + " arguments but found " + describe(peek()) + ".")
+                        pos += 1
+                        if (args.size < spec.minArgs || args.size > spec.maxArgs) {
+                            val expected = if (spec.minArgs == spec.maxArgs) spec.minArgs.toString() else spec.minArgs.toString() + "-" + spec.maxArgs
+                            throw IllegalArgumentException(name + " expects " + expected + " argument(s), got " + args.size + ".")
+                        }
+                        spec.fn(args)
+                    } else {
+                        calculatorConstants[name] ?: throw IllegalArgumentException("Unknown name \"" + name + "\". Constants: pi, e, tau.")
+                    }
+                }
+                else -> throw IllegalArgumentException("Unexpected " + describe(token) + ".")
+            }
+        }
+    }
+
+    private fun parseCsvLocal(text: String): List<List<String>> {
+        val rows = mutableListOf<List<String>>()
+        var row = mutableListOf<String>()
+        val field = StringBuilder()
+        var inQuotes = false
+        var index = 0
+        fun pushField() { row.add(field.toString()); field.setLength(0) }
+        fun pushRow() { pushField(); rows.add(row); row = mutableListOf() }
+        while (index < text.length) {
+            val ch = text[index]
+            if (inQuotes) {
+                if (ch == '"') {
+                    if (index + 1 < text.length && text[index + 1] == '"') { field.append('"'); index += 2; continue }
+                    inQuotes = false; index += 1; continue
+                }
+                field.append(ch); index += 1; continue
+            }
+            if (ch == '"' && field.isEmpty()) { inQuotes = true; index += 1; continue }
+            if (ch == ',') { pushField(); index += 1; continue }
+            if (ch == '\r') { index += 1; continue }
+            if (ch == '\n') { pushRow(); index += 1; continue }
+            field.append(ch); index += 1
+        }
+        if (inQuotes) throw IllegalArgumentException("CSV ends inside a quoted field.")
+        if (field.isNotEmpty() || row.isNotEmpty()) pushRow()
+        return rows.filter { !(it.size == 1 && it[0].trim().isEmpty()) }
+    }
+
+    private fun cellToNumberLocal(value: Any?): Double? = when (value) {
+        is Number -> value.toDouble().takeIf { it.isFinite() }
+        is String -> {
+            val cleaned = value.trim().replace("\$", "").replace(",", "")
+            if (cleaned.isEmpty()) null else cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
+        }
+        else -> null
+    }
+
+    private fun cellToJsonElementLocal(value: Any?): JsonElement = when (value) {
+        null -> JsonNull
+        is String -> JsonPrimitive(value)
+        is Boolean -> JsonPrimitive(value)
+        is Int -> JsonPrimitive(value)
+        is Long -> JsonPrimitive(value)
+        is Number -> {
+            val d = value.toDouble()
+            if (d.isFinite()) JsonPrimitive(d) else JsonPrimitive(d.toString())
+        }
+        is Map<*, *> -> buildJsonObject { value.forEach { (k, v) -> put(k.toString(), cellToJsonElementLocal(v)) } }
+        is List<*> -> buildJsonArray { value.forEach { add(cellToJsonElementLocal(it)) } }
+        else -> JsonPrimitive(value.toString())
+    }
+
+    private fun jsonElementToCellLocal(value: JsonElement): Any? = when (value) {
+        is JsonNull -> null
+        is JsonPrimitive -> {
+            if (value.isString) {
+                value.content
+            } else {
+                when (value.content) {
+                    "true" -> true
+                    "false" -> false
+                    else -> value.content.toLongOrNull() ?: value.content.toDoubleOrNull() ?: value.content
+                }
+            }
+        }
+        is JsonArray -> value.map { jsonElementToCellLocal(it) }
+        is JsonObject -> value.mapValues { (_, v) -> jsonElementToCellLocal(v) }
+    }
+
+    private fun summarizeRowsLocal(rows: List<Map<String, Any?>>, label: String): String {
+        val columns = mutableListOf<String>()
+        for (row in rows) {
+            for (key in row.keys) {
+                if (key !in columns) columns.add(key)
+            }
+            if (columns.size >= 40) break
+        }
+        val cappedColumns = columns.take(40)
+        val lines = mutableListOf<String>()
+        lines.add("Table: $label")
+        lines.add("Rows: ${rows.size}")
+        lines.add("Columns: " + if (columns.isEmpty()) "(none)" else columns.joinToString(", "))
+        lines.add("")
+        lines.add("Column details:")
+        for (column in cappedColumns) {
+            val values = rows.mapNotNull { row ->
+                val v = row[column]
+                if (v == null || (v is String && v.trim().isEmpty())) null else v
+            }
+            val numbers = values.mapNotNull { cellToNumberLocal(it) }
+            val distinct = values.map { cellToJsonElementLocal(it).toString() }.toSet().size
+            if (values.isNotEmpty() && numbers.size >= Math.ceil(values.size * 0.7).toInt()) {
+                val sorted = numbers.sorted()
+                val sum = numbers.sum()
+                val median = if (sorted.size % 2 == 1) sorted[sorted.size / 2] else (sorted[sorted.size / 2 - 1] + sorted[sorted.size / 2]) / 2
+                lines.add(
+                    "- $column (number): count=${numbers.size}, min=${formatCalculatorNumber(sorted.first())}, max=${formatCalculatorNumber(sorted.last())}, sum=${formatCalculatorNumber(sum)}, mean=${formatCalculatorNumber(sum / numbers.size)}, median=${formatCalculatorNumber(median)}, distinct=$distinct"
+                )
+            } else {
+                val examples = values.take(50).map { it.toString() }.distinct().take(3)
+                val examplesPart = if (examples.isNotEmpty()) ", examples: " + examples.joinToString(", ") { JsonPrimitive(it).toString() } else ""
+                lines.add("- $column (text): count=${values.size}, distinct=$distinct$examplesPart")
+            }
+        }
+        val previewCount = minOf(10, rows.size)
+        lines.add("")
+        lines.add("Preview (first $previewCount rows):")
+        for (row in rows.take(10)) {
+            val preview = buildJsonObject {
+                for (column in cappedColumns) {
+                    val raw = row[column]
+                    val cell: Any? = if (raw is String && raw.length > 80) raw.take(80) + "…" else raw
+                    put(column, cellToJsonElementLocal(cell))
+                }
+            }
+            lines.add(preview.toString())
+        }
+        return lines.joinToString("\n").take(30_000)
+    }
+
+    private suspend fun executeDataTool(projectId: String, name: String, input: JsonObject): String {
+        if (name == "calculator") {
+            val expression = input.str("expression").trim()
+            if (expression.isEmpty()) throw IllegalArgumentException("calculator requires an expression.")
+            if (expression.length > 500) throw IllegalArgumentException("Keep calculator expressions under 500 characters.")
+            return expression + " = " + formatCalculatorNumber(evaluateCalculatorExpression(expression))
+        }
+        if (name == "analyze_table") {
+            val path = cleanPath(input["path"])
+            val file = findFile(projectId, path) ?: throw IllegalArgumentException("File not found: $path")
+            val content = file.str("content")
+            if (content.startsWith("base64:")) throw IllegalArgumentException("$path is a binary file; analyze_table reads CSV/JSON text files.")
+            if (content.length > 2_000_000) throw IllegalArgumentException("$path is too large for table analysis (over ~2M chars). Split it or aggregate it first.")
+            val trimmed = content.trim()
+            val looksJson = path.lowercase().endsWith(".json") || trimmed.startsWith("[") || trimmed.startsWith("{")
+            if (looksJson) {
+                val parsed = try {
+                    localJson.parseToJsonElement(content)
+                } catch (error: Exception) {
+                    throw IllegalArgumentException("$path is not valid JSON.")
+                }
+                val arr = parsed as? JsonArray ?: throw IllegalArgumentException("$path must contain a JSON array of objects for analyze_table.")
+                val rows = arr.map { item ->
+                    val obj = item as? JsonObject
+                    if (obj != null) {
+                        obj.mapValues { (_, v) -> jsonElementToCellLocal(v) }
+                    } else {
+                        mapOf<String, Any?>("value" to jsonElementToCellLocal(item))
+                    }
+                }
+                return summarizeRowsLocal(rows, path)
+            }
+            val grid = parseCsvLocal(content)
+            if (grid.isEmpty()) throw IllegalArgumentException("$path contains no CSV rows.")
+            val firstRowNumeric = grid[0].all { it.trim().isEmpty() || cellToNumberLocal(it) != null }
+            val header = if (firstRowNumeric) {
+                grid[0].indices.map { "col" + (it + 1) }
+            } else {
+                grid[0].mapIndexed { i, cell -> cell.trim().ifEmpty { "col" + (i + 1) } }
+            }
+            val dataRows = (if (firstRowNumeric) grid else grid.drop(1)).map { cells ->
+                header.mapIndexed { i, key -> key to (cells.getOrElse(i) { "" } as Any?) }.toMap()
+            }
+            return summarizeRowsLocal(dataRows, path)
+        }
+        throw IllegalArgumentException("Unknown data tool: $name")
+    }
+
+    // ------------------------------------------------------------------
+    // Research tools and free-tier search APIs (parity with research-tools.ts).
+    // ------------------------------------------------------------------
+
+    private fun encodeComponentLocal(value: String): String = java.net.URLEncoder.encode(value, "UTF-8")
+
+    private fun intInputLocal(input: JsonObject, key: String, fallback: Int, min: Int, max: Int): Int =
+        (jsonIntOrNull(input, key) ?: fallback).coerceIn(min, max)
+
+    private fun elementObjectLocal(value: JsonElement?): JsonObject = value as? JsonObject ?: buildJsonObject { }
+    private fun elementArrayLocal(value: JsonElement?): JsonArray = value as? JsonArray ?: buildJsonArray { }
+    private fun elementStringLocal(value: JsonElement?): String = (value as? JsonPrimitive)?.contentOrNull ?: ""
+    private fun elementDoubleLocal(value: JsonElement?): Double? = (value as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+
+    private fun fetchJsonLocal(url: String, headers: Map<String, String> = emptyMap()): JsonElement {
+        val (bytes, _, _) = httpGetFollowingRedirects(url, "application/json", 3_000_000, headers)
+        val text = bytes.toString(Charsets.UTF_8)
+        return try {
+            localJson.parseToJsonElement(text)
+        } catch (error: Exception) {
+            throw IllegalStateException("Remote server returned an unreadable response.")
+        }
+    }
+
+    private fun postJsonLocal(url: String, body: JsonElement, headers: Map<String, String>, client: OkHttpClient = localHttpClient): JsonElement {
+        val (code, text) = httpPostJson(url, body.toString(), headers, client)
+        if (code !in 200..299) throw IllegalStateException("Remote server returned $code for $url. ${text.take(300)}")
+        return try {
+            localJson.parseToJsonElement(text)
+        } catch (error: Exception) {
+            throw IllegalStateException("Remote server returned an unreadable response.")
+        }
+    }
+
+    private data class RemotePageLocal(val text: String, val contentType: String, val finalUrl: String)
+
+    private fun fetchRemoteLocal(url: String): RemotePageLocal {
+        val (bytes, contentType, finalUrl) = httpGetFollowingRedirects(url, "text/html,text/plain,application/json", 3_000_000)
+        return RemotePageLocal(bytes.toString(Charsets.UTF_8), contentType, finalUrl)
+    }
+
+    private fun decodeHtmlTextPreservingLines(value: String): String {
+        val named = mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "#39" to "'", "apos" to "'", "nbsp" to " ")
+        val stripped = value.replace(Regex("<[^>]+>"), "")
+        val decoded = Regex("&(#x[0-9a-fA-F]+|#\\d+|[a-zA-Z]+);").replace(stripped) { match ->
+            val key = match.groupValues[1]
+            named[key] ?: when {
+                key.startsWith("#x") || key.startsWith("#X") -> runCatching { String(Character.toChars(key.substring(2).toInt(16))) }.getOrNull() ?: match.value
+                key.startsWith("#") -> runCatching { String(Character.toChars(key.substring(1).toInt())) }.getOrNull() ?: match.value
+                else -> match.value
+            }
+        }
+        return decoded
+    }
+
+    private fun researchCleanHtmlToText(html: String): String {
+        val removableBlocks = Regex("<(script|style|nav|header|footer|aside|form|svg|iframe|button|noscript)\\b[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE)
+        val text = decodeHtmlTextPreservingLines(
+            html.replace(removableBlocks, " ")
+                .replace(Regex("</(?:p|div|li|h[1-6]|tr|section|article|blockquote|pre)>", RegexOption.IGNORE_CASE), "\n")
+                .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+        )
+        return text.split("\n")
+            .map { it.replace(Regex("[ \\t]+"), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+    }
+
+    private fun researchExtractTitle(html: String): String =
+        decodeHtmlText(Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1) ?: "")
+
+    private fun researchPageLinks(html: String, baseUrl: String): List<String> {
+        val links = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        val anchorPattern = Regex("<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
+        for (match in anchorPattern.findAll(html)) {
+            val url = resolveWebUrl(match.groupValues[1], baseUrl) ?: continue
+            if (!seen.add(url)) continue
+            links.add(url)
+            if (links.size >= 200) break
+        }
+        return links
+    }
+
+    private fun researchExtractArticleText(html: String): String {
+        val removableBlocks = Regex("<(script|style|nav|header|footer|aside|form|svg|iframe|button|noscript)\\b[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE)
+        val withoutRemovable = html.replace(removableBlocks, " ")
+        val hasArticle = Regex("<article\\b", RegexOption.IGNORE_CASE).containsMatchIn(withoutRemovable)
+        val hasMain = Regex("<main\\b", RegexOption.IGNORE_CASE).containsMatchIn(withoutRemovable)
+        val segment = Regex("<article\\b[^>]*>([\\s\\S]*?)</article>", RegexOption.IGNORE_CASE).find(withoutRemovable)?.groupValues?.get(1)
+            ?: Regex("<main\\b[^>]*>([\\s\\S]*?)</main>", RegexOption.IGNORE_CASE).find(withoutRemovable)?.groupValues?.get(1)
+            ?: Regex("<body\\b[^>]*>([\\s\\S]*?)</body>", RegexOption.IGNORE_CASE).find(withoutRemovable)?.groupValues?.get(1)
+            ?: withoutRemovable
+        if (!hasArticle && !hasMain) {
+            val chunks = segment.split(Regex("</(?:div|section)>", RegexOption.IGNORE_CASE))
+            val kept = mutableListOf<String>()
+            var keptChars = 0
+            for (chunk in chunks) {
+                val text = researchCleanHtmlToText(chunk)
+                if (text.length < 120) continue
+                val linkText = Regex("<a\\b[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE).findAll(chunk)
+                    .map { decodeHtmlText(it.groupValues[1]) }.joinToString(" ").trim()
+                if (linkText.length > text.length * 0.5) continue
+                kept.add(text)
+                keptChars += text.length
+                if (keptChars > 60_000) break
+            }
+            if (kept.isNotEmpty()) return kept.joinToString("\n\n")
+        }
+        return researchCleanHtmlToText(segment)
+    }
+
+    private fun researchHostOf(url: String): String = try {
+        URL(url).host.lowercase().removePrefix("www.")
+    } catch (error: Exception) {
+        ""
+    }
+
+    private fun researchYoutubeVideoId(rawUrl: String): String? {
+        val match = Regex("(?:youtube\\.com/(?:watch\\?v=|shorts/|embed/|live/|v/)|youtu\\.be/)([A-Za-z0-9_-]{11})").find(rawUrl)
+        if (match != null) return match.groupValues[1]
+        val trimmed = rawUrl.trim()
+        return if (Regex("^[A-Za-z0-9_-]{11}\$").matches(trimmed)) trimmed else null
+    }
+
+    private fun researchApiKeyFor(toolName: String, preferences: JsonObject): String {
+        val prefKey = searchApiPreferenceKey(toolName) ?: return ""
+        return preferences.str(prefKey).trim()
+    }
+
+    private fun requireResearchKey(label: String, key: String): String {
+        if (key.isBlank()) throw IllegalStateException("$label is not configured. Add its free API key in Capabilities settings.")
+        return key
+    }
+
+    private fun executeResearchTool(name: String, input: JsonObject, preferences: JsonObject): String {
+        if (name == "wikipedia_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("wikipedia_search requires a query.")
+            val limit = intInputLocal(input, "limit", 8, 1, 10)
+            val parsed = fetchJsonLocal("https://en.wikipedia.org/w/api.php?action=opensearch&search=" + encodeComponentLocal(query) + "&limit=" + limit + "&namespace=0&format=json")
+            val root = parsed as? JsonArray
+            val titles = (root?.getOrNull(1) as? JsonArray)?.map { elementStringLocal(it) } ?: emptyList()
+            val descriptions = (root?.getOrNull(2) as? JsonArray)?.map { elementStringLocal(it) } ?: emptyList()
+            val urls = (root?.getOrNull(3) as? JsonArray)?.map { elementStringLocal(it) } ?: emptyList()
+            if (titles.isEmpty()) return "Wikipedia found no articles for \"$query\"."
+            return titles.mapIndexed { i, title ->
+                val base = (i + 1).toString() + ". " + title + "\n" + urls.getOrElse(i) { "" }
+                val description = descriptions.getOrElse(i) { "" }
+                if (description.isNotEmpty()) base + "\n" + description else base
+            }.joinToString("\n\n")
+        }
+
+        if (name == "wikipedia_page") {
+            val title = input.str("title").trim()
+            if (title.isEmpty()) throw IllegalArgumentException("wikipedia_page requires a title.")
+            val parsed = elementObjectLocal(fetchJsonLocal("https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&format=json&formatversion=2&titles=" + encodeComponentLocal(title)))
+            val pages = elementArrayLocal(elementObjectLocal(parsed["query"])["pages"]).map { elementObjectLocal(it) }
+            val page = pages.firstOrNull()
+            if (page == null || page["missing"] != null) throw IllegalArgumentException("Wikipedia article not found: $title. Use wikipedia_search to find the exact title.")
+            val pageTitle = page.str("title").ifEmpty { title }
+            val extract = page.str("extract").trim()
+            val url = "https://en.wikipedia.org/wiki/" + encodeComponentLocal(pageTitle.replace(" ", "_"))
+            val suffix = if (extract.length > 12_000) "\n… content truncated …" else ""
+            return pageTitle + "\n" + url + "\n\n" + extract.take(12_000) + suffix
+        }
+
+        if (name == "arxiv_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("arxiv_search requires a query.")
+            val maxResults = intInputLocal(input, "maxResults", 5, 1, 10)
+            val page = fetchRemoteLocal("https://export.arxiv.org/api/query?search_query=all:" + encodeComponentLocal(query) + "&start=0&max_results=" + maxResults + "&sortBy=relevance")
+            val entries = Regex("<entry>([\\s\\S]*?)</entry>").findAll(page.text).map { it.groupValues[1] }.toList()
+            if (entries.isEmpty()) return "arXiv found no papers for \"$query\"."
+            val blocks = entries.mapIndexed { i, entry ->
+                fun field(tag: String): String =
+                    decodeHtmlText(Regex("<" + tag + "[^>]*>([\\s\\S]*?)</" + tag + ">").find(entry)?.groupValues?.get(1) ?: "")
+                val authors = Regex("<author>[\\s\\S]*?<name>([\\s\\S]*?)</name>").findAll(entry).map { decodeHtmlText(it.groupValues[1]) }.toList()
+                val summary = field("summary").take(600)
+                var block = (i + 1).toString() + ". " + field("title") + "\n" + field("id") + "\nPublished: " + field("published").take(10)
+                if (authors.isNotEmpty()) block += " · Authors: " + authors.take(4).joinToString(", ")
+                block + "\n" + summary
+            }
+            return "arXiv results for \"$query\":\n\n" + blocks.joinToString("\n\n")
+        }
+
+        if (name == "pubmed_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("pubmed_search requires a query.")
+            val maxResults = intInputLocal(input, "maxResults", 5, 1, 10)
+            val searchParsed = elementObjectLocal(fetchJsonLocal("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=" + encodeComponentLocal(query) + "&retmode=json&retmax=" + maxResults))
+            val ids = elementArrayLocal(elementObjectLocal(searchParsed["result"])["idlist"]).map { elementStringLocal(it) }.filter { it.isNotEmpty() }
+            if (ids.isEmpty()) return "PubMed found no papers for \"$query\"."
+            val summariesRoot = elementObjectLocal(fetchJsonLocal("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=" + ids.joinToString(",") + "&retmode=json"))
+            val result = elementObjectLocal(summariesRoot["result"])
+            val blocks = ids.mapIndexed { i, id ->
+                val item = elementObjectLocal(result[id])
+                val authors = elementArrayLocal(item["authors"]).map { elementStringLocal(elementObjectLocal(it)["name"]) }.filter { it.isNotEmpty() }
+                val journalLine = listOf(item.str("source"), item.str("pubdate")).filter { it.isNotEmpty() }.joinToString(" · ")
+                var block = (i + 1).toString() + ". " + item.str("title") + "\nhttps://pubmed.ncbi.nlm.nih.gov/" + id + "/\n" + journalLine
+                if (authors.isNotEmpty()) {
+                    block += "\nAuthors: " + authors.take(4).joinToString(", ")
+                    if (authors.size > 4) block += " et al."
+                }
+                block
+            }
+            return "PubMed results for \"$query\":\n\n" + blocks.joinToString("\n\n")
+        }
+
+        if (name == "hackernews_search") {
+            val mode = input.str("mode").trim().ifEmpty { "search" }
+            val limit = intInputLocal(input, "limit", 10, 1, 20)
+            val endpoint = when (mode) {
+                "top" -> "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=$limit"
+                "new" -> "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=$limit"
+                else -> {
+                    val hnQuery = input.str("query").trim()
+                    if (hnQuery.isEmpty()) throw IllegalArgumentException("hackernews_search with mode=search requires a query.")
+                    "https://hn.algolia.com/api/v1/search?query=" + encodeComponentLocal(hnQuery) + "&tags=story&hitsPerPage=$limit"
+                }
+            }
+            val parsed = elementObjectLocal(fetchJsonLocal(endpoint))
+            val hits = elementArrayLocal(parsed["hits"]).map { elementObjectLocal(it) }
+            if (hits.isEmpty()) return "Hacker News returned no stories."
+            return hits.mapIndexed { i, hit ->
+                val title = hit.str("title").ifEmpty { hit.str("story_title") }
+                val url = hit.str("url").ifEmpty { "https://news.ycombinator.com/item?id=" + hit.str("objectID") }
+                val meta = hit.str("points").ifEmpty { "0" } + " points · by " + hit.str("author") + " · " + hit.str("num_comments").ifEmpty { "0" } + " comments"
+                (i + 1).toString() + ". " + title + "\n" + url + "\n" + meta
+            }.joinToString("\n\n")
+        }
+
+        if (name == "stock_quote") {
+            val symbol = input.str("symbol").trim().uppercase()
+            if (!Regex("^[A-Z0-9.^=-]{1,20}\$").matches(symbol)) throw IllegalArgumentException("stock_quote requires a ticker symbol like AAPL, BRK.B, or ^GSPC.")
+            val rangeInput = input.str("range").trim()
+            val range = if (rangeInput in listOf("1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y")) rangeInput else "5d"
+            val interval = if (range == "1d") "15m" else "1d"
+            val parsed = elementObjectLocal(fetchJsonLocal("https://query1.finance.yahoo.com/v8/finance/chart/" + encodeComponentLocal(symbol) + "?range=" + range + "&interval=" + interval))
+            val chart = elementObjectLocal(parsed["chart"])
+            val chartError = elementObjectLocal(chart["error"])
+            if (chartError.str("code").isNotEmpty() || chartError.str("description").isNotEmpty()) {
+                throw IllegalStateException("Yahoo Finance could not return $symbol: " + chartError.str("description").ifEmpty { chartError.str("code") })
+            }
+            val result = elementArrayLocal(chart["result"]).map { elementObjectLocal(it) }.firstOrNull()
+                ?: throw IllegalStateException("Yahoo Finance returned no data for $symbol.")
+            val meta = elementObjectLocal(result["meta"])
+            val price = elementDoubleLocal(meta["regularMarketPrice"])
+            val previous = elementDoubleLocal(meta["chartPreviousClose"]) ?: elementDoubleLocal(meta["previousClose"])
+            val change = if (price != null && previous != null) price - previous else null
+            val changePct = if (change != null && previous != null && previous != 0.0) (change / previous) * 100 else null
+            val quoteEntry = elementArrayLocal(elementObjectLocal(result["indicators"])["quote"]).map { elementObjectLocal(it) }.firstOrNull() ?: buildJsonObject { }
+            val closes = elementArrayLocal(quoteEntry["close"]).map { elementDoubleLocal(it) }
+            val timestamps = elementArrayLocal(result["timestamp"]).map { elementDoubleLocal(it) }
+            val recent = mutableListOf<String>()
+            val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+            for (i in maxOf(0, closes.size - 7) until closes.size) {
+                val close = closes[i] ?: continue
+                val ts = timestamps.getOrElse(i) { null }
+                val day = if (ts != null) dateFormat.format(java.util.Date((ts * 1000).toLong())) else "bar " + (i + 1)
+                recent.add(day + ": " + formatCalculatorNumber(close))
+            }
+            val companyName = meta.str("longName").ifEmpty { meta.str("shortName") }.ifEmpty { symbol }
+            val exchange = meta.str("exchangeName").ifEmpty { meta.str("fullExchangeName") }.ifEmpty { "?" }
+            val lines = mutableListOf<String>()
+            lines.add("$symbol — $companyName ($exchange)")
+            if (price != null) lines.add("Price: ${formatCalculatorNumber(price)} ${meta.str("currency")}") else lines.add("Price: unavailable")
+            if (change != null && changePct != null) {
+                val sign = if (change >= 0) "+" else ""
+                val changeText = String.format(java.util.Locale.US, "%.2f", change)
+                val pctText = String.format(java.util.Locale.US, "%.2f", changePct)
+                lines.add("Change: $sign$changeText ($sign$pctText%) vs previous close")
+            }
+            val dayHigh = elementDoubleLocal(meta["regularMarketDayHigh"])
+            val dayLow = elementDoubleLocal(meta["regularMarketDayLow"])
+            if (dayHigh != null && dayLow != null) lines.add("Day range: ${formatCalculatorNumber(dayLow)} – ${formatCalculatorNumber(dayHigh)}")
+            val weekHigh = elementDoubleLocal(meta["fiftyTwoWeekHigh"])
+            val weekLow = elementDoubleLocal(meta["fiftyTwoWeekLow"])
+            if (weekHigh != null && weekLow != null) lines.add("52-week range: ${formatCalculatorNumber(weekLow)} – ${formatCalculatorNumber(weekHigh)}")
+            if (recent.isNotEmpty()) lines.add("\nRecent closes ($range):\n" + recent.joinToString("\n"))
+            return lines.joinToString("\n")
+        }
+
+        if (name == "extract_article") {
+            val url = input.str("url").trim()
+            if (url.isEmpty()) throw IllegalArgumentException("extract_article requires a URL.")
+            val page = fetchRemoteLocal(url)
+            if (!page.contentType.lowercase().contains("html")) {
+                return "URL: ${page.finalUrl}\nContent-Type: ${page.contentType}\n\n${page.text.take(60_000)}"
+            }
+            val title = researchExtractTitle(page.text)
+            val body = researchExtractArticleText(page.text).take(60_000)
+            return "URL: ${page.finalUrl}" + (if (title.isNotEmpty()) "\nTitle: $title" else "") + "\n\n" + body.ifEmpty { "(No readable article text found on this page.)" }
+        }
+
+        if (name == "crawl_website") {
+            val seed = input.str("url").trim()
+            if (seed.isEmpty()) throw IllegalArgumentException("crawl_website requires a URL.")
+            val maxPages = intInputLocal(input, "maxPages", 5, 1, 10)
+            val includeExternal = input.bool("includeExternal")
+            val seedHost = researchHostOf(seed)
+            val queue = mutableListOf(seed)
+            val visited = mutableSetOf<String>()
+            val summaries = mutableListOf<String>()
+            fun successfulCount(): Int = summaries.count { !it.startsWith("FAILED") }
+            while (queue.isNotEmpty() && successfulCount() < maxPages && visited.size < maxPages + 4) {
+                val current = queue.removeAt(0)
+                if (!visited.add(current)) continue
+                try {
+                    val page = fetchRemoteLocal(current)
+                    if (!page.contentType.lowercase().contains("html")) {
+                        summaries.add("## ${page.finalUrl}\n(non-HTML content, ${page.contentType})")
+                        continue
+                    }
+                    val title = researchExtractTitle(page.text)
+                    val excerpt = researchExtractArticleText(page.text).take(1_800)
+                    summaries.add("## " + title.ifEmpty { page.finalUrl } + "\n${page.finalUrl}\n$excerpt")
+                    for (link in researchPageLinks(page.text, page.finalUrl)) {
+                        if (link in visited || link in queue) continue
+                        if (!includeExternal && researchHostOf(link) != seedHost) continue
+                        queue.add(link)
+                        if (queue.size >= 40) break
+                    }
+                } catch (error: Exception) {
+                    summaries.add("FAILED $current: ${error.message ?: "fetch failed"}")
+                }
+            }
+            return ("Crawled ${summaries.size} page(s) starting at $seed:\n\n" + summaries.joinToString("\n\n")).take(60_000)
+        }
+
+        if (name == "youtube_info" || name == "youtube_transcript") {
+            val rawUrl = input.str("url").trim()
+            val videoId = researchYoutubeVideoId(rawUrl)
+                ?: throw IllegalArgumentException("$name requires a YouTube video URL (watch, shorts, live, or youtu.be link).")
+            val canonical = "https://www.youtube.com/watch?v=$videoId"
+            if (name == "youtube_info") {
+                val parsed = elementObjectLocal(fetchJsonLocal("https://www.youtube.com/oembed?url=" + encodeComponentLocal(canonical) + "&format=json"))
+                val lines = mutableListOf<String>()
+                lines.add(parsed.str("title").ifEmpty { "(untitled video)" })
+                val authorLine = "Channel: " + parsed.str("author_name") + if (parsed.str("author_url").isNotEmpty()) " (${parsed.str("author_url")})" else ""
+                lines.add(authorLine)
+                lines.add(canonical)
+                if (parsed.str("thumbnail_url").isNotEmpty()) lines.add("Thumbnail: ${parsed.str("thumbnail_url")}")
+                return lines.joinToString("\n")
+            }
+            val languageHint = input.str("language").trim().lowercase()
+            val listPage = fetchRemoteLocal("https://www.youtube.com/api/timedtext?v=$videoId&type=list")
+            val tracks = mutableListOf<Pair<String, String>>()
+            val trackPattern = Regex("<track\\b([^>]*)\\/>|<transcript_track\\b([^>]*)>([\\s\\S]*?)</transcript_track>")
+            for (match in trackPattern.findAll(listPage.text)) {
+                val attrs = match.groupValues[1].ifEmpty { match.groupValues[2] }
+                val lang = Regex("lang_code=\"([^\"]*)\"").find(attrs)?.groupValues?.get(1) ?: ""
+                val base = Regex("base_url=\"([^\"]*)\"").find(attrs)?.groupValues?.get(1)
+                    ?: Regex("<base_url>([\\s\\S]*?)</base_url>").find(match.groupValues[3])?.groupValues?.get(1)
+                    ?: ""
+                if (base.isNotEmpty()) tracks.add(lang to decodeHtmlText(base))
+            }
+            if (tracks.isEmpty()) {
+                throw IllegalStateException("No caption tracks were returned for this video. YouTube often blocks automated caption access; try web_fetch on the video page for the description, or paste the transcript as an attachment.")
+            }
+            val track = tracks.firstOrNull { it.first.lowercase() == languageHint }
+                ?: tracks.firstOrNull { it.first.lowercase().startsWith("en") }
+                ?: tracks[0]
+            val captionUrl = if (Regex("fmt=[^&]*").containsMatchIn(track.second)) {
+                track.second.replace(Regex("fmt=[^&]*"), "fmt=json3")
+            } else {
+                track.second + (if (track.second.contains("?")) "&" else "?") + "fmt=json3"
+            }
+            val captionPage = fetchRemoteLocal(captionUrl)
+            val parsedCaption = try {
+                localJson.parseToJsonElement(captionPage.text)
+            } catch (error: Exception) {
+                throw IllegalStateException("Caption track returned an unreadable response.")
+            }
+            val events = elementArrayLocal(elementObjectLocal(parsedCaption)["events"]).map { elementObjectLocal(it) }
+            val transcript = events.map { event ->
+                elementArrayLocal(event["segs"]).joinToString("") { seg -> elementStringLocal(elementObjectLocal(seg)["utf8"]) }
+                    .replace(Regex("\\s+"), " ").trim()
+            }.filter { it.isNotEmpty() }.joinToString("\n")
+            if (transcript.isEmpty()) throw IllegalStateException("The caption track contained no text.")
+            return "Transcript for $canonical (language: ${track.first.ifEmpty { "unknown" }}):\n\n" + transcript.take(60_000)
+        }
+
+        if (name == "searxng_search") {
+            val instance = preferences.str("searxngUrl").trim().trimEnd('/')
+            if (instance.isEmpty()) throw IllegalStateException("SearXNG is not configured. Add your self-hosted SearXNG instance URL in Capabilities settings.")
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("searxng_search requires a query.")
+            val categories = input.str("categories").trim()
+            val parsed = elementObjectLocal(fetchJsonLocal(instance + "/search?q=" + encodeComponentLocal(query) + "&format=json" + if (categories.isNotEmpty()) "&categories=" + encodeComponentLocal(categories) else ""))
+            val results = elementArrayLocal(parsed["results"]).map { elementObjectLocal(it) }
+            if (results.isEmpty()) return "SearXNG found no results for \"$query\"."
+            return results.take(10).mapIndexed { i, r ->
+                (i + 1).toString() + ". " + r.str("title") + "\n" + r.str("url") + "\n" + r.str("content")
+            }.joinToString("\n\n")
+        }
+
+        if (name == "brave_search") {
+            val key = requireResearchKey("Brave Search", researchApiKeyFor(name, preferences))
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("brave_search requires a query.")
+            val count = intInputLocal(input, "count", 5, 1, 10)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.search.brave.com/res/v1/web/search?q=" + encodeComponentLocal(query) + "&count=" + count, mapOf("X-Subscription-Token" to key)))
+            val results = elementArrayLocal(elementObjectLocal(parsed["web"])["results"]).map { elementObjectLocal(it) }
+            if (results.isEmpty()) return "Brave found no results for \"$query\"."
+            return results.mapIndexed { i, r ->
+                (i + 1).toString() + ". " + r.str("title") + "\n" + r.str("url") + "\n" + r.str("description")
+            }.joinToString("\n\n")
+        }
+
+        if (name == "tavily_search") {
+            val key = requireResearchKey("Tavily", researchApiKeyFor(name, preferences))
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("tavily_search requires a query.")
+            val body = buildJsonObject {
+                put("query", query)
+                put("max_results", intInputLocal(input, "maxResults", 5, 1, 10))
+                put("include_answer", input.bool("includeAnswer"))
+                put("search_depth", "basic")
+            }
+            val parsed = elementObjectLocal(postJsonLocal("https://api.tavily.com/search", body, mapOf("Authorization" to "Bearer $key")))
+            val results = elementArrayLocal(parsed["results"]).map { elementObjectLocal(it) }
+            val parts = mutableListOf<String>()
+            if (parsed.str("answer").isNotEmpty()) parts.add("Answer: ${parsed.str("answer")}")
+            if (results.isNotEmpty()) {
+                parts.add(results.mapIndexed { i, r ->
+                    (i + 1).toString() + ". " + r.str("title") + "\n" + r.str("url") + "\n" + r.str("content").take(500)
+                }.joinToString("\n\n"))
+            }
+            return if (parts.isNotEmpty()) parts.joinToString("\n\n") else "Tavily found no results for \"$query\"."
+        }
+
+        if (name == "serper_search") {
+            val key = requireResearchKey("Serper", researchApiKeyFor(name, preferences))
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("serper_search requires a query.")
+            val useNews = input.str("type").trim() == "news"
+            val body = buildJsonObject {
+                put("q", query)
+                put("num", intInputLocal(input, "count", 5, 1, 10))
+            }
+            val parsed = elementObjectLocal(postJsonLocal(if (useNews) "https://google.serper.dev/news" else "https://google.serper.dev/search", body, mapOf("X-API-KEY" to key)))
+            val results = elementArrayLocal(parsed[if (useNews) "news" else "organic"]).map { elementObjectLocal(it) }
+            if (results.isEmpty()) return "Serper found no results for \"$query\"."
+            return results.mapIndexed { i, r ->
+                var text = (i + 1).toString() + ". " + r.str("title") + "\n" + r.str("link") + "\n" + r.str("snippet")
+                if (useNews && r.str("date").isNotEmpty()) text += "\n" + r.str("date")
+                text
+            }.joinToString("\n\n")
+        }
+
+        if (name == "serpapi_search") {
+            val key = requireResearchKey("SerpApi", researchApiKeyFor(name, preferences))
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("serpapi_search requires a query.")
+            val num = intInputLocal(input, "num", 5, 1, 10)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://serpapi.com/search.json?engine=google&q=" + encodeComponentLocal(query) + "&num=" + num + "&api_key=" + encodeComponentLocal(key)))
+            val results = elementArrayLocal(parsed["organic_results"]).map { elementObjectLocal(it) }
+            if (results.isEmpty()) return "SerpApi found no results for \"$query\"."
+            return results.mapIndexed { i, r ->
+                (i + 1).toString() + ". " + r.str("title") + "\n" + r.str("link") + "\n" + r.str("snippet")
+            }.joinToString("\n\n")
+        }
+
+        if (name == "firecrawl_scrape") {
+            val key = requireResearchKey("Firecrawl", researchApiKeyFor(name, preferences))
+            val url = input.str("url").trim()
+            if (url.isEmpty()) throw IllegalArgumentException("firecrawl_scrape requires a URL.")
+            val body = buildJsonObject {
+                put("url", url)
+                put("formats", buildJsonArray { add(JsonPrimitive("markdown")) })
+            }
+            val parsed = elementObjectLocal(postJsonLocal("https://api.firecrawl.dev/v2/scrape", body, mapOf("Authorization" to "Bearer $key"), localImageHttpClient))
+            if (parsed["success"] == JsonPrimitive(false)) throw IllegalStateException("Firecrawl failed: " + parsed.str("error").ifEmpty { "unknown error" })
+            val markdown = elementObjectLocal(parsed["data"]).str("markdown")
+            if (markdown.isEmpty()) throw IllegalStateException("Firecrawl returned no Markdown content for this URL.")
+            return "URL: $url\n\n" + markdown.take(60_000)
+        }
+
+        if (name == "weather") {
+            val key = requireResearchKey("OpenWeather", researchApiKeyFor(name, preferences))
+            val latitude = (input["latitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+            val longitude = (input["longitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+            val city = input.str("city").trim()
+            val endpoint = when {
+                latitude != null && longitude != null -> "https://api.openweathermap.org/data/2.5/weather?lat=$latitude&lon=$longitude&appid=" + encodeComponentLocal(key) + "&units=metric"
+                city.isNotEmpty() -> "https://api.openweathermap.org/data/2.5/weather?q=" + encodeComponentLocal(city) + "&appid=" + encodeComponentLocal(key) + "&units=metric"
+                else -> throw IllegalArgumentException("weather requires a city, or latitude + longitude.")
+            }
+            val parsed = elementObjectLocal(fetchJsonLocal(endpoint))
+            val main = elementObjectLocal(parsed["main"])
+            val weatherItem = elementArrayLocal(parsed["weather"]).map { elementObjectLocal(it) }.firstOrNull() ?: buildJsonObject { }
+            val wind = elementObjectLocal(parsed["wind"])
+            val location = listOf(parsed.str("name"), elementObjectLocal(parsed["sys"]).str("country")).filter { it.isNotEmpty() }.joinToString(", ")
+            val lines = mutableListOf<String>()
+            lines.add("Weather in " + location.ifEmpty { city.ifEmpty { "requested location" } })
+            lines.add("Condition: " + weatherItem.str("description").ifEmpty { weatherItem.str("main") }.ifEmpty { "unknown" })
+            val temp = elementDoubleLocal(main["temp"])
+            if (temp != null) lines.add("Temperature: ${formatCalculatorNumber(temp)}°C (feels like ${elementStringLocal(main["feels_like"])}°C)")
+            if (elementDoubleLocal(main["humidity"]) != null) lines.add("Humidity: ${elementStringLocal(main["humidity"])}%")
+            val windSpeed = elementDoubleLocal(wind["speed"])
+            if (windSpeed != null) lines.add("Wind: ${formatCalculatorNumber(windSpeed)} m/s")
+            return lines.joinToString("\n")
+        }
+
+        if (name == "giphy_search") {
+            val key = requireResearchKey("Giphy", researchApiKeyFor(name, preferences))
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("giphy_search requires a query.")
+            val limit = intInputLocal(input, "limit", 10, 1, 25)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.giphy.com/v1/gifs/search?q=" + encodeComponentLocal(query) + "&api_key=" + encodeComponentLocal(key) + "&limit=" + limit + "&rating=g"))
+            val results = elementArrayLocal(parsed["data"]).map { elementObjectLocal(it) }
+            if (results.isEmpty()) return "Giphy found no GIFs for \"$query\"."
+            return results.mapIndexed { i, gif ->
+                val images = elementObjectLocal(gif["images"])
+                val direct = elementObjectLocal(images["downsized"]).str("url").ifEmpty { elementObjectLocal(images["original"]).str("url") }
+                var text = (i + 1).toString() + ". " + gif.str("title").ifEmpty { query } + "\nPage: " + gif.str("url") + "\nGIF: " + direct
+                if (gif.str("username").isNotEmpty()) text += "\nBy: " + gif.str("username")
+                text
+            }.joinToString("\n\n")
+        }
+
+        if (name == "unsplash_search") {
+            val key = requireResearchKey("Unsplash", researchApiKeyFor(name, preferences))
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("unsplash_search requires a query.")
+            val limit = intInputLocal(input, "limit", 10, 1, 20)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.unsplash.com/search/photos?query=" + encodeComponentLocal(query) + "&page=1&per_page=" + limit, mapOf("Authorization" to "Client-ID $key")))
+            val results = elementArrayLocal(parsed["results"]).map { elementObjectLocal(it) }
+            if (results.isEmpty()) return "Unsplash found no photos for \"$query\"."
+            return results.mapIndexed { i, photo ->
+                val user = elementObjectLocal(photo["user"])
+                val caption = photo.str("alt_description").ifEmpty { photo.str("description") }.ifEmpty { query }
+                (i + 1).toString() + ". " + caption + "\nPage: " + elementObjectLocal(photo["links"]).str("html") + "\nImage: " + elementObjectLocal(photo["urls"]).str("raw") + "\nPhoto by " + user.str("name")
+            }.joinToString("\n\n")
+        }
+
+        throw IllegalArgumentException("Unknown research tool: $name")
+    }
+
+    // ------------------------------------------------------------------
+    // Read-only SQL against a user-configured external Postgres database
+    // (parity with data-tools.ts; JDBC driver instantiated directly because
+    // Android's DriverManager service loading is unreliable).
+    // ------------------------------------------------------------------
+
+    private fun validateReadOnlySqlLocal(sql: String): String {
+        val trimmed = sql.trim()
+        if (trimmed.isEmpty()) throw IllegalArgumentException("sql_query requires a SQL statement.")
+        if (trimmed.length > 4000) throw IllegalArgumentException("Keep SQL statements under 4,000 characters.")
+        val stripped = trimmed
+            .replace(Regex("'(?:[^']|'')*'"), "''")
+            .replace(Regex("\"(?:[^\"]|\"\")*\""), "\"\"")
+            .replace(Regex("--[^\\n]*"), " ")
+            .replace(Regex("/\\*[\\s\\S]*?\\*/"), " ")
+        var withoutTrailingSemi = stripped.trim()
+        while (withoutTrailingSemi.endsWith(";")) {
+            withoutTrailingSemi = withoutTrailingSemi.dropLast(1).trim()
+        }
+        if (withoutTrailingSemi.contains(";")) throw IllegalArgumentException("Only a single SQL statement is allowed.")
+        val ignoreCase = RegexOption.IGNORE_CASE
+        if (!Regex("^(select|with)\\b", ignoreCase).containsMatchIn(withoutTrailingSemi)) {
+            throw IllegalArgumentException("Only SELECT (or WITH ... SELECT) statements are allowed.")
+        }
+        if (!Regex("\\bselect\\b", ignoreCase).containsMatchIn(withoutTrailingSemi)) {
+            throw IllegalArgumentException("The statement must contain a SELECT query.")
+        }
+        val forbiddenPattern = Regex(
+            "\\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|call|do|vacuum|attach|detach|replace|merge|into|pragma|analyze|reindex|cluster|listen|unlisten|notify|lock|set|show|explain|execute|prepare|set_config|pg_read_file|pg_ls_dir|pg_read_binary_file|dblink|lo_export|lo_import)\\b",
+            ignoreCase,
+        )
+        val forbidden = forbiddenPattern.find(withoutTrailingSemi)
+        if (forbidden != null) {
+            throw IllegalArgumentException("Keyword \"" + forbidden.groupValues[1].uppercase() + "\" is not allowed in sql_query; only read-only SELECT queries run.")
+        }
+        var result = trimmed
+        while (result.isNotEmpty() && (result.last() == ';' || result.last() == ' ' || result.last() == '\n' || result.last() == '\t' || result.last() == '\r')) {
+            result = result.dropLast(1)
+        }
+        return result
+    }
+
+    private fun jdbcValueToJsonLocal(value: Any?): JsonElement = when (value) {
+        null -> JsonNull
+        is Boolean -> JsonPrimitive(value)
+        is Int -> JsonPrimitive(value)
+        is Long -> JsonPrimitive(value)
+        is Double -> if (value.isFinite()) JsonPrimitive(value) else JsonPrimitive(value.toString())
+        is Float -> if (value.isFinite()) JsonPrimitive(value.toDouble()) else JsonPrimitive(value.toString())
+        is java.math.BigDecimal -> JsonPrimitive(value.toPlainString())
+        is ByteArray -> JsonPrimitive("[" + value.size + " bytes]")
+        is java.sql.Timestamp -> JsonPrimitive(value.toString())
+        is java.sql.Date -> JsonPrimitive(value.toString())
+        is java.sql.Time -> JsonPrimitive(value.toString())
+        is java.util.UUID -> JsonPrimitive(value.toString())
+        else -> JsonPrimitive(value.toString())
+    }
+
+    private fun commitSqlQueryLocal(input: JsonObject, connectionString: String): String {
+        val sql = validateReadOnlySqlLocal(input.str("sql"))
+        val connStr = connectionString.trim()
+        if (connStr.isEmpty()) throw IllegalStateException("SQL tools are not configured. Add a Postgres connection string in Capabilities settings.")
+        val properties = java.util.Properties()
+        properties.setProperty("connectTimeout", "15")
+        properties.setProperty("socketTimeout", "15")
+        val connection = try {
+            org.postgresql.Driver().connect(connStr, properties)
+        } catch (error: Exception) {
+            throw IllegalStateException("SQL connection failed: " + (error.message ?: "could not connect").take(400))
+        } ?: throw IllegalStateException("SQL connection failed: the PostgreSQL driver rejected the connection string.")
+        try {
+            connection.readOnly = true
+            connection.createStatement().use { statement ->
+                statement.queryTimeout = 15
+                statement.executeQuery(sql).use { resultSet ->
+                    val metadata = resultSet.metaData
+                    val columnCount = metadata.columnCount
+                    val fields = (1..columnCount).map { metadata.getColumnLabel(it) }
+                    val shown = mutableListOf<JsonObject>()
+                    var total = 0
+                    var countingStopped = false
+                    while (resultSet.next()) {
+                        total += 1
+                        if (total <= 200) {
+                            shown.add(buildJsonObject {
+                                for (col in 1..columnCount) {
+                                    put(fields[col - 1], jdbcValueToJsonLocal(resultSet.getObject(col)))
+                                }
+                            })
+                        }
+                        if (total >= 5000) { countingStopped = true; break }
+                    }
+                    val rowLabel = if (countingStopped) "5000+" else total.toString()
+                    val truncatedNote = if (total > 200) " (showing first 200)" else ""
+                    val header = "Columns: " + fields.joinToString(", ").ifEmpty { "(none)" } + "\nRows: " + rowLabel + truncatedNote
+                    return (header + "\n\n" + shown.joinToString("\n") { it.toString() }).take(30_000)
+                }
+            }
+        } catch (error: IllegalStateException) {
+            throw error
+        } catch (error: Exception) {
+            throw IllegalStateException("SQL query failed: " + (error.message ?: "query failed").take(400))
+        } finally {
+            try {
+                connection.close()
+            } catch (error: Exception) {
+                // Closing an already-broken connection: nothing useful to report.
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Text-to-speech (ElevenLabs / Cartesia free tiers), stored as audio
+    // project files through the approval flow (parity with voice-tools.ts).
+    // ------------------------------------------------------------------
+
+    private fun validatedSpeechTextLocal(input: JsonObject): String {
+        val text = input.str("text").trim()
+        if (text.isEmpty()) throw IllegalArgumentException("text_to_speech requires text.")
+        if (text.length > 5000) throw IllegalArgumentException("Keep text_to_speech under 5,000 characters per call (split longer narration into parts).")
+        return text
+    }
+
+    private fun defaultVoicePathLocal(input: JsonObject): String {
+        val explicit = input.strOrNull("path")?.takeIf { it.isNotBlank() }
+        if (explicit != null) return cleanPath(JsonPrimitive(explicit))
+        val text = input.str("text").ifBlank { "speech" }
+        return "audio/" + slugifyMedia(text.take(60)) + ".mp3"
+    }
+
+    private fun previewVoiceMutationLocal(input: JsonObject): JsonObject {
+        val path = defaultVoicePathLocal(input)
+        val text = validatedSpeechTextLocal(input)
+        val requested = input.str("provider").trim().lowercase().ifEmpty { "configured TTS provider" }
+        val voice = input.strOrNull("voiceId")?.trim()?.takeIf { it.isNotBlank() }
+        val voicePart = if (voice != null) " voice $voice" else ""
+        return buildJsonObject {
+            put("path", path)
+            put("diff", "Generate speech audio ($requested$voicePart) and save it to $path:\n\n" + text.take(2000))
+        }
+    }
+
+    private fun httpPostBytesLocal(url: String, bodyJson: String, headers: Map<String, String>, client: OkHttpClient): Pair<Int, ByteArray> {
+        val builder = Request.Builder().url(url).header("content-type", "application/json")
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        builder.post(bodyJson.toRequestBody(localJsonMediaType))
+        val response = try {
+            client.newCall(builder.build()).execute()
+        } catch (error: IOException) {
+            throw IllegalStateException("Could not reach the endpoint: " + (error.message ?: error.javaClass.simpleName))
+        }
+        return response.use { resp ->
+            val body = resp.body
+            if (body == null) {
+                resp.code to ByteArray(0)
+            } else {
+                val declared = body.contentLength()
+                if (declared > 10_000_000) throw IllegalStateException("Speech provider returned unexpectedly large audio.")
+                val bytes = body.bytes()
+                if (bytes.size > 10_000_000) throw IllegalStateException("Speech provider returned unexpectedly large audio.")
+                resp.code to bytes
+            }
+        }
+    }
+
+    private suspend fun commitVoiceMutationLocal(projectId: String, input: JsonObject, preferences: JsonObject): String {
+        val path = defaultVoicePathLocal(input)
+        val text = validatedSpeechTextLocal(input)
+        val elevenKey = preferences.str("elevenLabsApiKey").trim()
+        val cartesiaKey = preferences.str("cartesiaApiKey").trim()
+        val requested = input.str("provider").trim().lowercase()
+        val provider: String
+        val apiKey: String
+        if (requested == "cartesia" || requested == "elevenlabs") {
+            provider = requested
+            apiKey = if (requested == "cartesia") cartesiaKey else elevenKey
+            if (apiKey.isEmpty()) throw IllegalStateException("$requested is not configured. Add its free API key in Capabilities settings (voice tools).")
+        } else if (elevenKey.isNotEmpty()) {
+            provider = "elevenlabs"
+            apiKey = elevenKey
+        } else if (cartesiaKey.isNotEmpty()) {
+            provider = "cartesia"
+            apiKey = cartesiaKey
+        } else {
+            throw IllegalStateException("Text-to-speech is not configured. Add an ElevenLabs or Cartesia free-tier API key in Capabilities settings (voice tools).")
+        }
+        val voiceId = input.strOrNull("voiceId")?.trim()?.takeIf { it.isNotBlank() }
+        val modelIdRaw = input.strOrNull("modelId")?.trim() ?: ""
+        val modelId = if (Regex("^[A-Za-z0-9._-]{1,80}\$").matches(modelIdRaw)) modelIdRaw else null
+        val url: String
+        val bodyJson: String
+        val headers: Map<String, String>
+        if (provider == "elevenlabs") {
+            val vid = voiceId ?: "21m00Tcm4TlvDq8ikWAM"
+            url = "https://api.elevenlabs.io/v1/text-to-speech/" + java.net.URLEncoder.encode(vid, "UTF-8")
+            bodyJson = buildJsonObject {
+                put("text", text)
+                put("model_id", modelId ?: "eleven_multilingual_v2")
+                put("voice_settings", buildJsonObject {
+                    put("stability", 0.5)
+                    put("similarity_boost", 0.75)
+                })
+            }.toString()
+            headers = mapOf("accept" to "audio/mpeg", "xi-api-key" to apiKey)
+        } else {
+            val vid = voiceId ?: "79a125e8-cd45-4c13-8a67-601dd5349cc1"
+            url = "https://api.cartesia.ai/tts/bytes"
+            bodyJson = buildJsonObject {
+                put("model_id", modelId ?: "sonic-2")
+                put("transcript", text)
+                put("voice", buildJsonObject {
+                    put("mode", "id")
+                    put("id", vid)
+                })
+                put("output_format", buildJsonObject {
+                    put("container", "mp3")
+                    put("encoding", "mp3")
+                    put("sample_rate", 44100)
+                })
+            }.toString()
+            headers = mapOf("accept" to "audio/mpeg", "authorization" to "Bearer $apiKey", "cartesia-version" to "2024-06-10")
+        }
+        val (code, bytes) = httpPostBytesLocal(url, bodyJson, headers, localImageHttpClient)
+        if (code !in 200..299) throw IllegalStateException("Speech generation failed with HTTP $code: ${bytes.toString(Charsets.UTF_8).take(400)}")
+        if (bytes.isEmpty()) throw IllegalStateException("Speech provider returned no audio.")
+        upsertBinaryFile(projectId, path, Base64.encodeToString(bytes, Base64.NO_WRAP))
+        return "Generated speech audio saved to $path ($provider, ${bytes.size} bytes). Open it in the Files tab to play/download."
     }
 
     private suspend fun resolveImageSource(projectId: String, input: JsonObject): Triple<ByteArray, String, String> {

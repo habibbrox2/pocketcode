@@ -149,6 +149,10 @@ private suspend fun buildBootstrap(store: LocalStore, engine: LocalAgentEngine, 
         put("integrations", buildJsonObject {
             put("codeSandboxConfigured", false)
             put("exaConfigured", preferences.str("exaApiKey").isNotBlank())
+            put("searchApisConfigured", listOf("braveApiKey", "tavilyApiKey", "serperApiKey", "firecrawlApiKey", "serpapiApiKey", "openWeatherApiKey", "giphyApiKey", "unsplashApiKey").any { preferences.str(it).isNotBlank() })
+            put("voiceToolsConfigured", listOf("elevenLabsApiKey", "cartesiaApiKey").any { preferences.str(it).isNotBlank() })
+            put("sqlConfigured", preferences.str("sqlConnectionString").isNotBlank())
+            put("searxngConfigured", preferences.str("searxngUrl").isNotBlank())
         })
     }
 }
