@@ -50,7 +50,7 @@ import { MessageActions } from "./affectui/message-actions";
 import { SegmentedControl } from "./affectui/segmented-control";
 import { ThinkingLoader } from "./affectui/thinking-loader";
 import { ToolCallCard, ToolCallGroup } from "./affectui/tool-call-card";
-import { formatThoughtDuration, mapToolCallStatus, toolCallSummary, toolRetryRunId } from "@/lib/chat-tool-display";
+import { formatThoughtDuration, mapToolCallStatus, toolCallArgSummary, toolCallSummary, toolRetryRunId } from "@/lib/chat-tool-display";
 import { VideoRecorder } from "./video-recorder";
 import type { ChatSelection } from "@/lib/chat-selection";
 import { buildChatSuggestions } from "@/lib/chat-suggestions";
@@ -136,7 +136,7 @@ function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, 
     <ToolCallCard
       key={message.id}
       name={name}
-      summary={toolCallSummary(message.status)}
+      summary={message.status === "awaiting_approval" ? toolCallSummary(message.status) : (toolCallArgSummary(message.toolInput) ?? toolCallSummary(message.status))}
       icon={<ToolIcon name={name} />}
       status={displayStatus}
       args={message.toolInput ?? undefined}
@@ -281,6 +281,7 @@ export function ChatView({
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const textInput = useRef<HTMLInputElement>(null);
+  const promptInput = useRef<HTMLTextAreaElement>(null);
   const dictationBase = useRef("");
   const speech = useSpeechRecognition();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -324,6 +325,19 @@ export function ChatView({
     const node = scrollRef.current;
     if (node) node.scrollTo({ top: node.scrollHeight, behavior: busy ? "smooth" : "auto" });
   }, [messages.length, busy, pending.length]);
+
+  // Auto-grow the prompt box with its content (capped in CSS at 168px,
+  // after which it scrolls internally) and collapse back when cleared.
+  // pending.length is a dep so the height resets when the composer
+  // remounts after an approval round-trip.
+  useEffect(() => {
+    const node = promptInput.current;
+    if (!node) return;
+    node.style.height = "auto";
+    const next = Math.min(node.scrollHeight, 168);
+    node.style.height = `${next}px`;
+    node.style.overflowY = node.scrollHeight > 168 ? "auto" : "hidden";
+  }, [draft, pending.length]);
 
   const persistSuggestionUsage = (next: SuggestionUsage) => {
     // Avoid overwriting stored history before the initial per-project load resolves.
@@ -637,7 +651,7 @@ export function ChatView({
     <div className="chat-view" data-theme="dark">
       <div className="chat-control-bar" aria-label="Model, mode and context controls">
         <div className="chat-control-wrap chat-control-model">
-          <button type="button" className="chat-control-button" onClick={openModelPicker} disabled={!provider || busy} aria-haspopup="true" aria-expanded={isModelPickerOpen} aria-label={`Model: ${activeModel || "Select model"}. Tap to change model`}><Cpu size={15} /><span>Model: {activeModel || "Select model"}</span><ChevronDown size={14} /></button>
+          <button type="button" className="chat-control-button" onClick={openModelPicker} disabled={!provider || busy} aria-haspopup="true" aria-expanded={isModelPickerOpen} aria-label={`Model: ${activeModel || "Select model"}. Tap to change model`}><Cpu size={15} /><span title={activeModel || "Select model"}>{activeModel || "Select model"}</span><ChevronDown size={14} /></button>
           {isModelPickerOpen && <div className="model-picker-menu chat-control-menu" aria-label="Available models">
             <label className="model-picker-search"><Search size={14} /><input value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} placeholder="Search models…" aria-label="Search models" /></label>
             {modelsLoading ? <div className="model-picker-status"><LoaderCircle className="spin" size={14} /> Loading models…</div> : filteredModels.length ? filteredModels.map((item) => <button key={item} type="button" aria-current={item === activeModel ? "true" : undefined} aria-label={`Select model ${item}`} className={item === activeModel ? "active" : ""} onClick={() => chooseModel(item)}><span>{item}</span>{item === activeModel && <Check size={14} />}</button>) : <div className="model-picker-status">No models match. Add one in provider settings.</div>}
@@ -654,7 +668,7 @@ export function ChatView({
           onChange={(value) => onSelectionChange?.({ mode: value })}
         />
         <div className="chat-control-wrap chat-control-context">
-          <button type="button" className="chat-control-button" onClick={() => setOpenMenu(isContextPickerOpen ? null : "context")} disabled={busy} aria-haspopup="true" aria-expanded={isContextPickerOpen} aria-label={`Context: ${project.name}. Tap to switch context`}><span>Context: {project.name}</span><ChevronDown size={14} /></button>
+          <button type="button" className="chat-control-button" onClick={() => setOpenMenu(isContextPickerOpen ? null : "context")} disabled={busy} aria-haspopup="true" aria-expanded={isContextPickerOpen} aria-label={`Context: ${project.name}. Tap to switch context`}><span title={project.name}>{project.name}</span><ChevronDown size={14} /></button>
           {isContextPickerOpen && <div className="model-picker-menu chat-control-menu context-picker-menu" aria-label="Select context">{(projects?.length ? projects : [project]).map((item) => <button key={item.id} type="button" aria-current={item.id === project.id ? "true" : undefined} aria-label={`Select context ${item.name}`} className={item.id === project.id ? "active" : ""} onClick={async () => { setOpenMenu(null); if (item.id !== project.id) await onSelectContext?.(item.id); }}><span>{item.name}</span>{item.id === project.id && <Check size={14} />}</button>)}</div>}
         </div>
       </div>
@@ -736,11 +750,10 @@ export function ChatView({
           {speech.listening && <div className="dictation-status"><span className="dictation-pulse"><Mic2 size={14} /></span><span>Listening… speak naturally{preferences.liveTranscript ? "; interim words appear above" : ""}</span><button onClick={speech.stop}><Square size={12} /> Stop</button></div>}
           {liveVoice && <div className="dictation-status"><span className="dictation-pulse"><PhoneCall size={14} /></span><span>{speaking ? "Speaking the reply…" : busy ? "Thinking…" : "Live voice conversation — speak when ready"}</span><button onClick={stopLiveVoice}><PhoneOff size={12} /> End</button></div>}
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />
-          <div className="composer-model-label">{activeModel || "No model selected"}</div>
-          <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+          <textarea ref={promptInput} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
           }} placeholder={provider ? `Give ${provider.name} a grounded coding task…` : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
-          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className={liveVoice ? "active listening" : ""} onClick={liveVoice ? stopLiveVoice : startLiveVoice} aria-label={liveVoice ? "Stop live voice conversation" : "Start live voice conversation"}>{liveVoice ? <PhoneOff size={16} /> : <PhoneCall size={16} />}</button></div><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await parseApiResponse(await apiFetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) })); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
+          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className={liveVoice ? "active listening" : ""} onClick={liveVoice ? stopLiveVoice : startLiveVoice} aria-label={liveVoice ? "Stop live voice conversation" : "Start live voice conversation"}>{liveVoice ? <PhoneOff size={16} /> : <PhoneCall size={16} />}</button></div><span className="composer-model-label" title={activeModel || "No model selected"}>{activeModel || "No model selected"}</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await parseApiResponse(await apiFetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) })); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
         </div>
         <p className="composer-disclaimer">Mutations always require approval. Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
       </div>}

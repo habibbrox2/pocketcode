@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatThoughtDuration,
   mapToolCallStatus,
+  toolCallArgSummary,
   toolCallSummary,
   toolRetryRunId,
 } from "@/lib/chat-tool-display";
@@ -21,6 +22,30 @@ describe("mapToolCallStatus", () => {
     expect(mapToolCallStatus("completed")).toBe("success");
     expect(mapToolCallStatus("done")).toBe("success");
     expect(mapToolCallStatus("")).toBe("success");
+  });
+});
+
+describe("toolCallArgSummary", () => {
+  it("prefers query/path-style arguments in priority order", () => {
+    expect(toolCallArgSummary({ query: "weather in Dhaka", url: "https://x.test" })).toBe("weather in Dhaka");
+    expect(toolCallArgSummary({ path: "src/lib/agent.ts", content: "x" })).toBe("src/lib/agent.ts");
+    expect(toolCallArgSummary({ prompt: "a poster of Makkah" })).toBe("a poster of Makkah");
+  });
+
+  it("flattens whitespace and truncates long values", () => {
+    expect(toolCallArgSummary({ query: "line one\n  line   two" })).toBe("line one line two");
+    const long = "x".repeat(100);
+    const summary = toolCallArgSummary({ prompt: long });
+    expect(summary).toHaveLength(64);
+    expect(summary?.endsWith("…")).toBe(true);
+  });
+
+  it("returns undefined without a usable string argument", () => {
+    expect(toolCallArgSummary(null)).toBeUndefined();
+    expect(toolCallArgSummary(undefined)).toBeUndefined();
+    expect(toolCallArgSummary({})).toBeUndefined();
+    expect(toolCallArgSummary({ limit: 5, dryRun: true })).toBeUndefined();
+    expect(toolCallArgSummary({ query: "   " })).toBeUndefined();
   });
 });
 

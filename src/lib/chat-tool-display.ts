@@ -19,6 +19,26 @@ export function mapToolCallStatus(status: string): ToolCallDisplayStatus {
   return "success";
 }
 
+const ARG_SUMMARY_KEYS = ["query", "path", "file", "filename", "fileName", "name", "url", "prompt", "command", "pattern", "text", "input"] as const;
+
+/**
+ * Short human summary from a tool call's arguments — its query, path,
+ * prompt, … — so the card header reads e.g. "generate_image · a poster
+ * of Makkah at dawn" instead of duplicating the status word ("Failed")
+ * that the card already shows on its right-hand side.
+ */
+export function toolCallArgSummary(toolInput: Record<string, unknown> | null | undefined): string | undefined {
+  if (!toolInput) return undefined;
+  for (const key of ARG_SUMMARY_KEYS) {
+    const value = toolInput[key];
+    if (typeof value === "string" && value.trim()) {
+      const flat = value.replace(/\s+/g, " ").trim();
+      return flat.length > 64 ? flat.slice(0, 63).trimEnd() + "…" : flat;
+    }
+  }
+  return undefined;
+}
+
 /** Human summary for a tool card, e.g. "awaiting_approval" → "Awaiting approval". */
 export function toolCallSummary(status: string): string {
   const words = status.replaceAll("_", " ").trim();
