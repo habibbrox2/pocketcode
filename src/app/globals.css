@@ -1,5 +1,29 @@
 @import "tailwindcss";
 
+/* Magic UI animation utilities (vendored components in src/components/magicui): token definitions + keyframes, per upstream globals.css. */
+@theme {
+  --animate-aurora: aurora 8s ease-in-out infinite alternate;
+  --animate-shimmer-slide: shimmer-slide var(--speed) ease-in-out infinite alternate;
+  --animate-spin-around: spin-around calc(var(--speed) * 2) infinite linear;
+
+  @keyframes aurora {
+    0% { background-position: 0% 50%; transform: rotate(-5deg) scale(0.9); }
+    25% { background-position: 50% 100%; transform: rotate(5deg) scale(1.1); }
+    50% { background-position: 100% 50%; transform: rotate(-3deg) scale(0.95); }
+    75% { background-position: 50% 0%; transform: rotate(3deg) scale(1.05); }
+    100% { background-position: 0% 50%; transform: rotate(-5deg) scale(0.9); }
+  }
+  @keyframes shimmer-slide {
+    to { transform: translate(calc(100cqw - 100%), 0); }
+  }
+  @keyframes spin-around {
+    0% { transform: translateZ(0) rotate(0); }
+    15%, 35% { transform: translateZ(0) rotate(90deg); }
+    65%, 85% { transform: translateZ(0) rotate(270deg); }
+    100% { transform: translateZ(0) rotate(360deg); }
+  }
+}
+
 :root {
   --bg: #0b0c0e;
   --panel: #111315;
@@ -231,6 +255,13 @@ a { color: inherit; text-decoration: none; }
   --aui-shadow-popover: 0 16px 48px rgba(0, 0, 0, 0.55);
 }
 .chat-view .ui-tlc { --ui-tlc-accent: var(--accent); }
+/* Magic UI polish: grid backdrop + stacking for the empty chat, and a
+   positioning context so the composer's BorderBeam hugs its border. */
+.empty-chat { position: relative; }
+.empty-chat > *:not(.empty-grid-pattern) { position: relative; z-index: 1; }
+.empty-grid-pattern { opacity: .55; mask-image: radial-gradient(ellipse 72% 62% at 50% 38%, black 25%, transparent 75%); -webkit-mask-image: radial-gradient(ellipse 72% 62% at 50% 38%, black 25%, transparent 75%); }
+.composer { position: relative; }
+.suggestion-fade { width: 100%; }
 .chat-mode-segmented { flex: none; }
 .tool-timeline { margin: -6px 0 17px 37px; max-width: 720px; animation: message-in .3s ease; }
 .agent-working-tlc { margin: 2px 0 15px 37px; }

@@ -50,6 +50,10 @@ import { MessageActions } from "./affectui/message-actions";
 import { SegmentedControl } from "./affectui/segmented-control";
 import { ThinkingLoader } from "./affectui/thinking-loader";
 import { ToolCallCard, ToolCallGroup } from "./affectui/tool-call-card";
+import { AuroraText } from "./magicui/aurora-text";
+import { BlurFade } from "./magicui/blur-fade";
+import { BorderBeam } from "./magicui/border-beam";
+import { GridPattern } from "./magicui/grid-pattern";
 import { formatThoughtDuration, mapToolCallStatus, toolCallArgSummary, toolCallSummary, toolRetryRunId } from "@/lib/chat-tool-display";
 import { VideoRecorder } from "./video-recorder";
 import type { ChatSelection } from "@/lib/chat-selection";
@@ -674,9 +678,10 @@ export function ChatView({
       </div>
       <div className="message-scroll" ref={scrollRef}>
         {!messages.length ? <div className="empty-chat">
+          <GridPattern className="empty-grid-pattern" width={34} height={34} strokeDasharray="3 3" />
           <div className="empty-orbit"><Bot size={28} /><span /><span /></div>
           <span className="eyebrow">GROUNDED FROM THE FIRST CALL</span>
-          <h2>What should we<br />work through?</h2>
+          <h2>What should we<br /><AuroraText colors={["#ff7849", "#ffb020", "#ffd29d", "#ff5c39"]}>work through?</AuroraText></h2>
           <p>The agent can inspect and change <strong>{project.name}</strong>. Every edit pauses here for your review.</p>
           {!provider ? (
             <button className="connect-empty" onClick={onOpenProvider} aria-label="Connect a model to begin">
@@ -690,18 +695,19 @@ export function ChatView({
           ) : (
             <div className="suggestion-list">
               {chatSuggestions.map((suggestion, index) => (
-                <button
-                  key={`${suggestion.label}-${index}`}
-                  onClick={() => {
-                    setDraft(suggestion.prompt);
-                    recordClickUsage(suggestion.label, suggestion.prompt);
-                  }}
-                  aria-label={`Suggestion ${index + 1}: ${suggestion.label}`}
-                >
-                  <span>0{index + 1}</span>
-                  <strong>{suggestion.label}</strong>
-                  <ArrowUp size={15} />
-                </button>
+                <BlurFade key={`${suggestion.label}-${index}`} delay={index * 0.07} duration={0.45} className="suggestion-fade">
+                  <button
+                    onClick={() => {
+                      setDraft(suggestion.prompt);
+                      recordClickUsage(suggestion.label, suggestion.prompt);
+                    }}
+                    aria-label={`Suggestion ${index + 1}: ${suggestion.label}`}
+                  >
+                    <span>0{index + 1}</span>
+                    <strong>{suggestion.label}</strong>
+                    <ArrowUp size={15} />
+                  </button>
+                </BlurFade>
               ))}
             </div>
           )}
@@ -754,6 +760,7 @@ export function ChatView({
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
           }} placeholder={provider ? `Give ${provider.name} a grounded coding task…` : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
           <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className={liveVoice ? "active listening" : ""} onClick={liveVoice ? stopLiveVoice : startLiveVoice} aria-label={liveVoice ? "Stop live voice conversation" : "Start live voice conversation"}>{liveVoice ? <PhoneOff size={16} /> : <PhoneCall size={16} />}</button></div><span className="composer-model-label" title={activeModel || "No model selected"}>{activeModel || "No model selected"}</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await parseApiResponse(await apiFetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) })); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
+          <BorderBeam size={64} duration={7} colorFrom="#ff7849" colorTo="#ffb020" borderWidth={1.5} />
         </div>
         <p className="composer-disclaimer">Mutations always require approval. Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
       </div>}

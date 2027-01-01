@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 import {
   ArrowDown,
@@ -20,10 +21,14 @@ import {
   Sparkles,
 } from "lucide-react";
 import { AnimatedBurst } from "@/components/animated-burst";
+import { AuroraText } from "./magicui/aurora-text";
+import { BorderBeam } from "./magicui/border-beam";
+import { ShimmerButton } from "./magicui/shimmer-button";
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
 export function Landing() {
+  const router = useRouter();
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -107,13 +112,13 @@ export function Landing() {
               <h1 aria-label="Your code. Your provider. In your pocket.">
                 <span className="title-mask"><span>Your code.</span></span>
                 <span className="title-mask"><span>Your provider.</span></span>
-                <span className="title-mask accent-title"><span>In your pocket.</span></span>
+                <span className="title-mask accent-title"><span><AuroraText colors={["#ff7849", "#ffb020", "#ffd29d", "#ff5c39"]}>In your pocket.</AuroraText></span></span>
               </h1>
               <p className="hero-description entrance delay-3">
                 A serious Claude Code workspace for Android. Bring any Anthropic or OpenAI-compatible endpoint, inspect every tool call, and approve each change before it touches your project.
               </p>
               <div className="hero-actions entrance delay-4">
-                <Link href="/workspace" className="button button-primary">Open the harness <ArrowRight size={18} /></Link>
+                <ShimmerButton onClick={() => router.push("/workspace")} background="#ff7849" shimmerColor="#ffffff" borderRadius="6px" className="gap-2 px-7 py-3.5 text-[13px] font-bold text-[#17110e]">Open the harness <ArrowRight size={18} /></ShimmerButton>
                 <Link href="/workspace?setup=1" className="button button-ghost"><KeyRound size={17} /> Connect provider</Link>
               </div>
               <div className="hero-notes entrance delay-5">
@@ -126,6 +131,7 @@ export function Landing() {
             <div className="device-perspective entrance-device">
               <AnimatedBurst className="hero-burst" />
               <div className="hero-device">
+                <BorderBeam size={70} duration={8} colorFrom="#ff7849" colorTo="#ffb020" borderWidth={1.5} />
                 <div className="device-highlight" />
                 <div className="phone">
                   <div className="phone-top"><span>9:41</span><span className="phone-pill" /><span>5G&nbsp; 87%</span></div>
