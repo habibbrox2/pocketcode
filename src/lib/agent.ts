@@ -15,6 +15,23 @@ import {
   commitMediaMutation,
   executeMediaReadTool,
 } from "./media-tools";
+import {
+  DATA_TOOLS,
+  SQL_TOOL_NAME,
+  SQL_TOOLS,
+  commitSqlQuery,
+  executeDataReadTool,
+  isSqlConfigured,
+} from "./data-tools";
+import {
+  RESEARCH_TOOLS,
+  SEARXNG_TOOLS,
+  SEARCH_API_TOOLS,
+  availableSearchApiTools,
+  executeResearchTool,
+  resolveSearxngInstance,
+} from "./research-tools";
+import { VOICE_MUTATION_TOOLS, VOICE_TOOL_NAME, commitVoiceMutation, voiceToolsConfigured } from "./voice-tools";
 import { getAppPreferences } from "./preferences-store";
 import {
   clearRunCancellation,
@@ -48,6 +65,8 @@ export type RunMode = ChatMode | "direct";
 type RunState = { messages: RawMessage[]; pendingResults: TurnResult[]; sandboxId?: string; mode?: RunMode };
 
 const MEDIA_READ_TOOL_NAMES = new Set([...MEDIA_READ_TOOLS, ...PDF_READ_TOOLS].map((tool) => tool.name));
+const DATA_TOOL_NAMES = new Set(DATA_TOOLS.map((tool) => tool.name));
+const RESEARCH_TOOL_NAMES = new Set([...RESEARCH_TOOLS, ...SEARXNG_TOOLS, ...SEARCH_API_TOOLS].map((tool) => tool.name));
 
 function parseState(value: Record<string, unknown> | null): RunState {
   const rawMessages = value?.messages;
@@ -203,8 +222,14 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
     ...(preferences.imageTools && provider.protocol === "openai" ? MEDIA_MUTATION_TOOLS : []),
     ...(preferences.pdfTools ? [...PDF_READ_TOOLS, ...PDF_MUTATION_TOOLS] : []),
   ];
+  const researchTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? RESEARCH_TOOLS : [];
+  const searxngTools = researchTools.length && resolveSearxngInstance(preferences) ? SEARXNG_TOOLS : [];
+  const searchApiTools = !directChat && preferences.networkEgress && preferences.searchApiTools && preferences.toolAccess !== "on_demand" ? availableSearchApiTools(preferences) : [];
+  const dataToolList = !directChat && preferences.dataTools ? DATA_TOOLS : [];
+  const sqlToolList = !directChat && preferences.networkEgress && preferences.sqlTools && isSqlConfigured(preferences.sqlConnectionString) ? SQL_TOOLS : [];
+  const voiceToolList = !directChat && preferences.networkEgress && preferences.voiceTools && voiceToolsConfigured(preferences) ? VOICE_MUTATION_TOOLS : [];
   const fileTools = directChat ? [] : HARNESS_TOOLS.filter((tool) => preferences.fileTools || !MUTATING_TOOLS.has(tool.name));
-  const availableTools = directChat ? [] : [...fileTools, ...(codeSandboxEnabled ? [codeSandboxTool()] : []), ...webTools, ...exaTools, ...mediaTools, ...remoteTools];
+  const availableTools = directChat ? [] : [...fileTools, ...(codeSandboxEnabled ? [codeSandboxTool()] : []), ...webTools, ...exaTools, ...dataToolList, ...researchTools, ...searxngTools, ...searchApiTools, ...mediaTools, ...sqlToolList, ...voiceToolList, ...remoteTools];
   if (state.pendingResults.length) {
     appendToolResults(provider.protocol, state.messages, state.pendingResults);
     state.pendingResults = [];
@@ -352,9 +377,13 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
             ? await executeExaSearch(call.input, signal, preferences.exaApiKey)
             : call.name.startsWith("web_")
               ? await executeWebTool(call.name, call.input, signal)
-              : MEDIA_READ_TOOL_NAMES.has(call.name)
-                ? await executeMediaReadTool(session.projectId, call.name, call.input, { connection, signal })
-                : await executeReadTool(session.projectId, call.name, call.input);
+              : RESEARCH_TOOL_NAMES.has(call.name)
+                ? await executeResearchTool(call.name, call.input, { signal, preferences })
+                : DATA_TOOL_NAMES.has(call.name)
+                  ? await executeDataReadTool(session.projectId, call.name, call.input)
+                  : MEDIA_READ_TOOL_NAMES.has(call.name)
+                    ? await executeMediaReadTool(session.projectId, call.name, call.input, { connection, signal })
+                    : await executeReadTool(session.projectId, call.name, call.input);
         await db.update(messages).set({ status: "complete", toolOutput: result }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result });
       } catch (error) {
@@ -469,6 +498,7 @@ export async function resolveRunActions(
   const [session] = await db.select().from(sessions).where(eq(sessions.id, run.sessionId)).limit(1);
   const [provider] = await db.select().from(providers).where(eq(providers.id, run.providerId)).limit(1);
   if (!session || !provider) throw new Error("The session or provider no longer exists.");
+  const preferences = await getAppPreferences();
   const pending = await db
     .select()
     .from(toolActions)
@@ -519,7 +549,11 @@ export async function resolveRunActions(
             ? await executeConnectorTool(action.toolName, action.input, signal)
             : MEDIA_MUTATING_TOOL_NAMES.has(action.toolName)
               ? await commitMediaMutation(session.projectId, action.toolName, action.input, { connection: connectionFor(provider), signal })
-              : await commitMutation(session.projectId, action.toolName, action.input);
+              : action.toolName === VOICE_TOOL_NAME
+                ? await commitVoiceMutation(session.projectId, action.input, { preferences, signal })
+                : action.toolName === SQL_TOOL_NAME
+                  ? await commitSqlQuery(action.input, preferences.sqlConnectionString)
+                  : await commitMutation(session.projectId, action.toolName, action.input);
         status = "applied";
         isError = false;
       } catch (error) {

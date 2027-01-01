@@ -145,6 +145,10 @@ export type BootstrapDTO = {
   integrations: {
     codeSandboxConfigured: boolean;
     exaConfigured: boolean;
+    searchApisConfigured: boolean;
+    voiceToolsConfigured: boolean;
+    sqlConfigured: boolean;
+    searxngConfigured: boolean;
   };
 };
 

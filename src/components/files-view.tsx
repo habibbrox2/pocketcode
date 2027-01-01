@@ -7,6 +7,7 @@ import {
   CircleAlert,
   Download,
   File,
+  FileAudio,
   FileCode2,
   FileImage,
   FilePlus2,
@@ -35,13 +36,14 @@ function isBinaryFile(file: FileDTO) {
 
 function binaryMime(path: string) {
   const extension = path.split(".").pop()?.toLowerCase() ?? "";
-  return ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf" } as Record<string, string>)[extension] ?? "application/octet-stream";
+  return ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf", mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", ogg: "audio/ogg", opus: "audio/ogg" } as Record<string, string>)[extension] ?? "application/octet-stream";
 }
 
 function binaryLabel(path: string) {
   const mime = binaryMime(path);
   if (mime.startsWith("image/")) return "Image";
   if (mime === "application/pdf") return "PDF document";
+  if (mime.startsWith("audio/")) return "Audio file";
   return "Binary file";
 }
 
@@ -49,6 +51,7 @@ function binaryIcon(path: string) {
   const mime = binaryMime(path);
   if (mime.startsWith("image/")) return <FileImage size={14} />;
   if (mime === "application/pdf") return <FileText size={14} />;
+  if (mime.startsWith("audio/")) return <FileAudio size={14} />;
   return <File size={14} />;
 }
 
@@ -157,6 +160,7 @@ export function FilesView({
               <img src={`data:${binaryMime(selected.path)};base64,${selected.content.slice("base64:".length)}`} alt={`Preview of ${selected.path}`} />
             </>}
             {binaryMime(selected.path) === "application/pdf" && <iframe title={`PDF preview of ${selected.path}`} src={`data:application/pdf;base64,${selected.content.slice("base64:".length)}`} />}
+            {binaryMime(selected.path).startsWith("audio/") && <audio controls src={`data:${binaryMime(selected.path)};base64,${selected.content.slice("base64:".length)}`} aria-label={`Audio player for ${selected.path}`} />}
             <p>{binaryLabel(selected.path)} stored in the project as base64. Download it to open, share, or edit it in another app.</p>
             <button className="editor-action primary" onClick={() => downloadBinaryFile(selected)}><Download size={14} /><span>Download {selected.path.split("/").at(-1)}</span></button>
           </div> : <div className="code-editor">

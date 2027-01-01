@@ -66,7 +66,8 @@ export class RemoteStatusError extends Error {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function decode(value: string) {
+/** Strip tags, decode HTML entities, and collapse whitespace. Shared with the research tools. */
+export function decodeHtmlText(value: string) {
   const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " };
   // Strip real markup first so entity-escaped text such as &lt;here&gt; survives as text.
   return value
@@ -88,7 +89,7 @@ function decode(value: string) {
 }
 
 /** Follow redirects manually so every hop can be validated against private hosts. */
-async function fetchRemote(input: URL | string, callerSignal?: AbortSignal) {
+export async function fetchRemote(input: URL | string, callerSignal?: AbortSignal) {
   const url = assertFetchableUrl(input);
   const { signal, cleanup } = signalWithTimeout(callerSignal, REQUEST_TIMEOUT_MS);
   try {
@@ -128,21 +129,21 @@ function parseHtmlResults(text: string): SearchResult[] {
       ?? block.match(/href="([^"]+)"[^>]*class="result__a"[^>]*>([\s\S]*?)<\/a>/);
     if (!link) return [];
     const snippet = block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|div)>/)?.[1] ?? "";
-    return [{ title: decode(link[2]), url: unwrapRedirect(decode(link[1])), snippet: decode(snippet) }];
+    return [{ title: decodeHtmlText(link[2]), url: unwrapRedirect(decodeHtmlText(link[1])), snippet: decodeHtmlText(snippet) }];
   });
 }
 
 function parseLiteResults(text: string): SearchResult[] {
   const results: SearchResult[] = [];
-  const snippets = Array.from(text.matchAll(/class=['"]result-snippet['"][^>]*>([\s\S]*?)<\/td>/gi)).map((match) => decode(match[1]));
+  const snippets = Array.from(text.matchAll(/class=['"]result-snippet['"][^>]*>([\s\S]*?)<\/td>/gi)).map((match) => decodeHtmlText(match[1]));
   for (const anchor of text.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
     const attributes = anchor[1];
     if (!/class=['"]result-link['"]/i.test(attributes)) continue;
     const href = attributes.match(/href="([^"]*)"/i)?.[1] ?? attributes.match(/href='([^']*)'/i)?.[1];
     if (!href) continue;
     results.push({
-      title: decode(anchor[2]),
-      url: unwrapRedirect(decode(href)),
+      title: decodeHtmlText(anchor[2]),
+      url: unwrapRedirect(decodeHtmlText(href)),
       snippet: snippets[results.length] ?? "",
     });
     if (results.length >= 8) break;
@@ -188,7 +189,7 @@ async function searchDuckDuckGo(query: string, signal?: AbortSignal) {
   );
 }
 
-function resolveRemoteUrl(href: string, base: string): string | null {
+export function resolveRemoteUrl(href: string, base: string): string | null {
   const cleaned = href.trim();
   if (!cleaned || cleaned.startsWith("#") || /^(javascript|mailto|tel|data):/i.test(cleaned)) return null;
   try {
@@ -201,15 +202,15 @@ function resolveRemoteUrl(href: string, base: string): string | null {
 
 /** Structured extraction for web_scrape: title/meta/headings/links/images plus cleaned text. */
 function scrapeHtml(html: string, finalUrl: string): string {
-  const title = decode(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "");
-  const metaDescription = decode(
+  const title = decodeHtmlText(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "");
+  const metaDescription = decodeHtmlText(
     html.match(/<meta[^>]+(?:name|property)=["'](?:description|og:description)["'][^>]+content=["']([^"']*)["']/i)?.[1]
     ?? html.match(/<meta[^>]+content=["']([^"']*)["'][^>]+(?:name|property)=["'](?:description|og:description)["']/i)?.[1]
     ?? "",
   );
   const headings: string[] = [];
   for (const match of html.matchAll(/<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1>/gi)) {
-    const text = decode(match[2]);
+    const text = decodeHtmlText(match[2]);
     if (text) headings.push(`${"#".repeat(Number(match[1]))} ${text}`);
     if (headings.length >= 20) break;
   }
@@ -219,7 +220,7 @@ function scrapeHtml(html: string, finalUrl: string): string {
     const url = resolveRemoteUrl(match[1], finalUrl);
     if (!url || seenLinks.has(url)) continue;
     seenLinks.add(url);
-    links.push({ text: decode(match[2]).slice(0, 80), url });
+    links.push({ text: decodeHtmlText(match[2]).slice(0, 80), url });
     if (links.length >= 50) break;
   }
   const images: string[] = [];
@@ -231,7 +232,7 @@ function scrapeHtml(html: string, finalUrl: string): string {
     images.push(url);
     if (images.length >= 20) break;
   }
-  const bodyText = decode(
+  const bodyText = decodeHtmlText(
     html
       .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
       .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
@@ -327,7 +328,7 @@ export async function executeWebTool(name: string, input: Record<string, unknown
     }
     const { text, contentType, finalUrl } = page;
     const cleaned = contentType.includes("html")
-      ? decode(text.replace(/<script\b[\s\S]*?<\/script>/gi, " ").replace(/<style\b[\s\S]*?<\/style>/gi, " ").replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, "\n"))
+      ? decodeHtmlText(text.replace(/<script\b[\s\S]*?<\/script>/gi, " ").replace(/<style\b[\s\S]*?<\/style>/gi, " ").replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, "\n"))
       : text;
     return `URL: ${finalUrl}\nContent-Type: ${contentType}\n\n${cleaned.slice(0, MAX_FETCH_CHARS)}${cleaned.length > MAX_FETCH_CHARS ? "\n… content truncated …" : ""}`;
   }
