@@ -183,7 +183,7 @@ export const SEARCH_API_TOOLS: ProviderTool[] = [
   },
   {
     name: "firecrawl_scrape",
-    description: "Scrape a URL with Firecrawl (free tier key required): renders JavaScript and returns clean Markdown. Use when web_fetch/web_scrape fail on JS-heavy pages.",
+    description: "Scrape a URL with Firecrawl (cloud free-tier key, or your self-hosted Firecrawl base URL from Capabilities / FIRECRAWL_BASE_URL): renders JavaScript and returns clean Markdown. Use when web_fetch/web_scrape fail on JS-heavy pages.",
     inputSchema: { type: "object", properties: { url: queryProp }, required: ["url"], additionalProperties: false },
   },
   {
@@ -218,8 +218,34 @@ export function searchApiKeyFor(toolName: string, preferences: AppPreferences): 
   }
 }
 
+export const FIRECRAWL_CLOUD_BASE_URL = "https://api.firecrawl.dev";
+
+/**
+ * Firecrawl API base URL: a self-hosted instance (FIRECRAWL_BASE_URL env, or
+ * the device preference in Capabilities) wins over the cloud endpoint. A
+ * self-hosted instance with auth disabled needs no API key; the cloud
+ * endpoint still requires one.
+ */
+export function resolveFirecrawlBaseUrl(preferences: AppPreferences): string {
+  const raw = envOrPref("FIRECRAWL_BASE_URL", preferences.firecrawlBaseUrl);
+  if (!raw) return FIRECRAWL_CLOUD_BASE_URL;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return FIRECRAWL_CLOUD_BASE_URL;
+    return raw.replace(/\/+$/, "");
+  } catch {
+    return FIRECRAWL_CLOUD_BASE_URL;
+  }
+}
+
+export function isFirecrawlBaseConfigured(preferences: AppPreferences): boolean {
+  return Boolean(envOrPref("FIRECRAWL_BASE_URL", preferences.firecrawlBaseUrl));
+}
+
 export function availableSearchApiTools(preferences: AppPreferences): ProviderTool[] {
-  return SEARCH_API_TOOLS.filter((tool) => searchApiKeyFor(tool.name, preferences) !== "");
+  return SEARCH_API_TOOLS.filter((tool) =>
+    searchApiKeyFor(tool.name, preferences) !== ""
+    || (tool.name === "firecrawl_scrape" && isFirecrawlBaseConfigured(preferences)));
 }
 
 // ---------------------------------------------------------------------------
@@ -616,10 +642,14 @@ export async function executeResearchTool(name: string, input: Record<string, un
   }
 
   if (name === "firecrawl_scrape") {
-    const key = requireApiKey("Firecrawl", searchApiKeyFor(name, preferences));
+    const base = resolveFirecrawlBaseUrl(preferences);
+    const key = searchApiKeyFor(name, preferences);
+    if (!key && base === FIRECRAWL_CLOUD_BASE_URL) {
+      throw new Error("Firecrawl is not configured. Add its free API key in Capabilities settings, or self-host Firecrawl and set its base URL there (or FIRECRAWL_BASE_URL on the server).");
+    }
     const url = strInput(input, "url");
     if (!url) throw new Error("firecrawl_scrape requires a URL.");
-    const parsed = asRecord(await postJson("https://api.firecrawl.dev/v2/scrape", { url, formats: ["markdown"] }, { Authorization: `Bearer ${key}` }, { signal, timeoutMs: 60_000 }));
+    const parsed = asRecord(await postJson(`${base}/v2/scrape`, { url, formats: ["markdown"] }, key ? { Authorization: `Bearer ${key}` } : {}, { signal, timeoutMs: 60_000 }));
     if (parsed.success === false) throw new Error(`Firecrawl failed: ${asString(parsed.error) || "unknown error"}`);
     const data = asRecord(parsed.data);
     const markdown = asString(data.markdown);

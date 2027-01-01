@@ -179,6 +179,7 @@ class LocalStore(context: Context) {
         put("elevenLabsApiKey", "")
         put("cartesiaApiKey", "")
         put("searxngUrl", "")
+        put("firecrawlBaseUrl", "")
         put("inlineVisualizations", true)
         put("fileTools", true)
         put("codeSandbox", false)
@@ -227,9 +228,9 @@ class LocalStore(context: Context) {
                 ?.trim()?.takeIf { it.length <= 128 && it.none(Char::isWhitespace) }
                 ?.let { merged[key] = JsonPrimitive(it) }
         }
-        (input["searxngUrl"] as? JsonPrimitive)?.contentOrNull?.trim()
-            ?.takeIf { candidate ->
-                candidate.length <= 300 &&
+        listOf("searxngUrl", "firecrawlBaseUrl").forEach { key ->
+            (input[key] as? JsonPrimitive)?.contentOrNull?.trim()?.let { candidate ->
+                val valid = candidate.length <= 300 &&
                     candidate.none(Char::isWhitespace) &&
                     try {
                         val parsed = java.net.URL(candidate)
@@ -237,8 +238,13 @@ class LocalStore(context: Context) {
                     } catch (error: Exception) {
                         false
                     }
+                if (valid) {
+                    merged[key] = JsonPrimitive(candidate.removeSuffix("/"))
+                } else if (candidate.isEmpty()) {
+                    merged[key] = JsonPrimitive("")
+                }
             }
-            ?.let { merged["searxngUrl"] = JsonPrimitive(it.removeSuffix("/")) }
+        }
         (input["sqlConnectionString"] as? JsonPrimitive)?.contentOrNull?.trim()
             ?.takeIf { it.length <= 1024 && it.none(Char::isWhitespace) && (it.startsWith("postgres://") || it.startsWith("postgresql://")) }
             ?.let { merged["sqlConnectionString"] = JsonPrimitive(it) }

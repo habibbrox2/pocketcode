@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_APP_PREFERENCES, sanitizePreferences } from "@/lib/app-preferences";
 import { evaluateExpression, formatCalculatorNumber, parseCsv, summarizeRows, validateReadOnlySql } from "@/lib/data-tools";
+import { availableSearchApiTools, isFirecrawlBaseConfigured, resolveFirecrawlBaseUrl } from "@/lib/research-tools";
 
 // data-tools imports the DB module for project-file lookup; the pure helpers
 // exercised here do not need it.
@@ -152,5 +153,51 @@ describe("new capability preferences", () => {
     expect(next.searchApiTools).toBe(true);
     expect(next.voiceTools).toBe(true);
     expect(next.sqlTools).toBe(true);
+  });
+});
+
+describe("self-hosted Firecrawl base URL", () => {
+  const savedEnv = process.env.FIRECRAWL_BASE_URL;
+  const withEnv = (value: string | undefined, run: () => void) => {
+    if (value === undefined) delete process.env.FIRECRAWL_BASE_URL;
+    else process.env.FIRECRAWL_BASE_URL = value;
+    try {
+      run();
+    } finally {
+      if (savedEnv === undefined) delete process.env.FIRECRAWL_BASE_URL;
+      else process.env.FIRECRAWL_BASE_URL = savedEnv;
+    }
+  };
+
+  it("sanitizes the base URL (trailing slash stripped, bad scheme dropped, empty clears)", () => {
+    const ok = sanitizePreferences({ firecrawlBaseUrl: "http://localhost:3002/" }, DEFAULT_APP_PREFERENCES);
+    expect(ok.firecrawlBaseUrl).toBe("http://localhost:3002");
+    const bad = sanitizePreferences({ firecrawlBaseUrl: "ftp://example.com" }, DEFAULT_APP_PREFERENCES);
+    expect(bad.firecrawlBaseUrl).toBe("");
+    const cleared = sanitizePreferences({ firecrawlBaseUrl: "" }, { ...DEFAULT_APP_PREFERENCES, firecrawlBaseUrl: "http://localhost:3002" });
+    expect(cleared.firecrawlBaseUrl).toBe("");
+  });
+
+  it("resolves cloud by default, then preference, then env", () => {
+    const base = { ...DEFAULT_APP_PREFERENCES };
+    withEnv(undefined, () => {
+      expect(resolveFirecrawlBaseUrl(base)).toBe("https://api.firecrawl.dev");
+      expect(isFirecrawlBaseConfigured(base)).toBe(false);
+      const withPref = { ...base, firecrawlBaseUrl: "http://localhost:3002/" };
+      expect(resolveFirecrawlBaseUrl(withPref)).toBe("http://localhost:3002");
+      expect(isFirecrawlBaseConfigured(withPref)).toBe(true);
+    });
+    withEnv("https://firecrawl.internal.example/", () => {
+      const withPref = { ...base, firecrawlBaseUrl: "http://localhost:3002" };
+      expect(resolveFirecrawlBaseUrl(withPref)).toBe("https://firecrawl.internal.example");
+    });
+  });
+
+  it("offers firecrawl_scrape with only a self-hosted base (no key)", () => {
+    withEnv(undefined, () => {
+      const prefs = { ...DEFAULT_APP_PREFERENCES, firecrawlBaseUrl: "http://localhost:3002" };
+      expect(availableSearchApiTools(prefs).map((t) => t.name)).toContain("firecrawl_scrape");
+      expect(availableSearchApiTools({ ...DEFAULT_APP_PREFERENCES }).map((t) => t.name)).not.toContain("firecrawl_scrape");
+    });
   });
 });

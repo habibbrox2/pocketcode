@@ -98,6 +98,7 @@ export async function getBootstrap(requestedSessionId?: string | null): Promise<
         || process.env.TAVILY_API_KEY?.trim() || preferences.tavilyApiKey
         || process.env.SERPER_API_KEY?.trim() || preferences.serperApiKey
         || process.env.FIRECRAWL_API_KEY?.trim() || preferences.firecrawlApiKey
+        || process.env.FIRECRAWL_BASE_URL?.trim() || preferences.firecrawlBaseUrl
         || process.env.SERPAPI_API_KEY?.trim() || preferences.serpapiApiKey
         || process.env.OPENWEATHER_API_KEY?.trim() || preferences.openWeatherApiKey
         || process.env.GIPHY_API_KEY?.trim() || preferences.giphyApiKey

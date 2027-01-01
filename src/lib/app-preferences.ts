@@ -24,6 +24,7 @@ export type AppPreferences = {
   elevenLabsApiKey: string;
   cartesiaApiKey: string;
   searxngUrl: string;
+  firecrawlBaseUrl: string;
   inlineVisualizations: boolean;
   fileTools: boolean;
   codeSandbox: boolean;
@@ -71,6 +72,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   elevenLabsApiKey: "",
   cartesiaApiKey: "",
   searxngUrl: "",
+  firecrawlBaseUrl: "",
   inlineVisualizations: true,
   fileTools: true,
   codeSandbox: false,
@@ -108,13 +110,17 @@ export function sanitizePreferences(input: Record<string, unknown>, current: App
     const raw = input[key];
     if (typeof raw === "string" && raw.trim().length <= 128 && !/\s/.test(raw.trim())) next[key] = raw.trim();
   }
-  if (typeof input.searxngUrl === "string") {
-    const candidate = input.searxngUrl.trim();
-    if (candidate.length <= 300 && !/\s/.test(candidate)) {
-      try {
-        const parsed = new URL(candidate);
-        if (parsed.protocol === "http:" || parsed.protocol === "https:") next.searxngUrl = parsed.toString().replace(/\/$/, "");
-      } catch { /* keep current */ }
+  for (const key of ["searxngUrl", "firecrawlBaseUrl"] as const) {
+    if (typeof input[key] === "string") {
+      const candidate = (input[key] as string).trim();
+      if (candidate === "") {
+        next[key] = "";
+      } else if (candidate.length <= 300 && !/\s/.test(candidate)) {
+        try {
+          const parsed = new URL(candidate);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") next[key] = parsed.toString().replace(/\/$/, "");
+        } catch { /* keep current */ }
+      }
     }
   }
   if (typeof input.sqlConnectionString === "string") {

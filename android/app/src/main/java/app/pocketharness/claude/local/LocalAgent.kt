@@ -360,7 +360,7 @@ private val SEARCH_API_TOOLS: List<LocalProviderTool> = listOf(
     ),
     LocalProviderTool(
         "firecrawl_scrape",
-        "Scrape a URL with Firecrawl (free tier key required): renders JavaScript and returns clean Markdown. Use when web_fetch/web_scrape fail on JS-heavy pages.",
+        "Scrape a URL with Firecrawl (cloud free-tier key, or your self-hosted Firecrawl base URL from Capabilities): renders JavaScript and returns clean Markdown. Use when web_fetch/web_scrape fail on JS-heavy pages.",
         toolObjectSchema(buildJsonObject { put("url", toolProp("string")) }, listOf("url")),
     ),
     LocalProviderTool(
@@ -834,7 +834,10 @@ class LocalAgentEngine(private val store: LocalStore) {
         val researchToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("webSearch", false) && toolAccess != "on_demand") RESEARCH_TOOLS else emptyList()
         val searxngToolList = if (researchToolList.isNotEmpty() && preferences.str("searxngUrl").isNotBlank()) SEARXNG_TOOLS else emptyList()
         val searchApiToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("searchApiTools", false) && toolAccess != "on_demand") {
-            SEARCH_API_TOOLS.filter { tool -> searchApiPreferenceKey(tool.name)?.let { preferences.str(it).isNotBlank() } == true }
+            SEARCH_API_TOOLS.filter { tool ->
+                searchApiPreferenceKey(tool.name)?.let { preferences.str(it).isNotBlank() } == true ||
+                    (tool.name == "firecrawl_scrape" && preferences.str("firecrawlBaseUrl").isNotBlank())
+            }
         } else {
             emptyList()
         }
@@ -1454,8 +1457,13 @@ class LocalAgentEngine(private val store: LocalStore) {
         return bytes
     }
 
-    /** Literal-host SSRF guard for tool fetches (same residual DNS-rebinding caveat as the web policy). */
-    private fun assertPublicHttpUrl(rawUrl: String): URL {
+    /**
+     * Literal-host SSRF guard for tool fetches (same residual DNS-rebinding
+     * caveat as the web policy). allowPrivate is only for endpoints the user
+     * explicitly configured (self-hosted SearXNG/Firecrawl on their LAN);
+     * cloud-metadata hosts stay blocked either way.
+     */
+    private fun assertPublicHttpUrl(rawUrl: String, allowPrivate: Boolean = false): URL {
         val parsed = try {
             URL(rawUrl.trim())
         } catch (error: Exception) {
@@ -1464,19 +1472,24 @@ class LocalAgentEngine(private val store: LocalStore) {
         val scheme = parsed.protocol.lowercase()
         if (scheme != "http" && scheme != "https") throw IllegalArgumentException("Only http(s) URLs are allowed.")
         val host = parsed.host.lowercase()
-        if (host.isBlank() || host == "localhost" || host.endsWith(".local") || host == "metadata.google.internal") {
+        if (host.isBlank() || host == "metadata.google.internal" || host == "169.254.169.254") {
             throw IllegalArgumentException("That host is not allowed.")
         }
-        val ipv4 = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$").find(host)
-        if (ipv4 != null) {
-            val parts = ipv4.groupValues.drop(1).map { it.toInt() }
-            val a = parts[0]; val b = parts[1]
-            val blocked = a == 0 || a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254) || a >= 224
-            if (blocked) throw IllegalArgumentException("That host is not allowed.")
-        }
-        if (host.contains(':')) {
-            if (host == "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+        if (!allowPrivate) {
+            if (host == "localhost" || host.endsWith(".local")) {
                 throw IllegalArgumentException("That host is not allowed.")
+            }
+            val ipv4 = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$").find(host)
+            if (ipv4 != null) {
+                val parts = ipv4.groupValues.drop(1).map { it.toInt() }
+                val a = parts[0]; val b = parts[1]
+                val blocked = a == 0 || a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254) || a >= 224
+                if (blocked) throw IllegalArgumentException("That host is not allowed.")
+            }
+            if (host.contains(':')) {
+                if (host == "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+                    throw IllegalArgumentException("That host is not allowed.")
+                }
             }
         }
         return parsed
@@ -1494,8 +1507,8 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
     }
 
-    private fun httpGetFollowingRedirects(startUrl: String, accept: String, maxBytes: Int, headers: Map<String, String> = emptyMap()): Triple<ByteArray, String, String> {
-        var current = assertPublicHttpUrl(startUrl).toString()
+    private fun httpGetFollowingRedirects(startUrl: String, accept: String, maxBytes: Int, headers: Map<String, String> = emptyMap(), allowPrivate: Boolean = false): Triple<ByteArray, String, String> {
+        var current = assertPublicHttpUrl(startUrl, allowPrivate).toString()
         var redirects = 0
         var result: Triple<ByteArray, String, String>? = null
         while (result == null) {
@@ -1516,7 +1529,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                     if (redirects >= 5) throw IllegalStateException("Too many redirects for $startUrl.")
                     val location = resp.header("Location") ?: throw IllegalStateException("Remote server returned $code without a Location header.")
                     val next = resolveWebUrl(location, current) ?: throw IllegalArgumentException("Redirected to an unsupported URL.")
-                    current = assertPublicHttpUrl(next).toString()
+                    current = assertPublicHttpUrl(next, allowPrivate).toString()
                     redirects += 1
                 } else {
                     if (!resp.isSuccessful) throw IllegalStateException("Remote server returned $code for $startUrl.")
@@ -2132,8 +2145,8 @@ class LocalAgentEngine(private val store: LocalStore) {
     private fun elementStringLocal(value: JsonElement?): String = (value as? JsonPrimitive)?.contentOrNull ?: ""
     private fun elementDoubleLocal(value: JsonElement?): Double? = (value as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
 
-    private fun fetchJsonLocal(url: String, headers: Map<String, String> = emptyMap()): JsonElement {
-        val (bytes, _, _) = httpGetFollowingRedirects(url, "application/json", 3_000_000, headers)
+    private fun fetchJsonLocal(url: String, headers: Map<String, String> = emptyMap(), allowPrivate: Boolean = false): JsonElement {
+        val (bytes, _, _) = httpGetFollowingRedirects(url, "application/json", 3_000_000, headers, allowPrivate)
         val text = bytes.toString(Charsets.UTF_8)
         return try {
             localJson.parseToJsonElement(text)
@@ -2507,7 +2520,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             val query = input.str("query").trim()
             if (query.isEmpty()) throw IllegalArgumentException("searxng_search requires a query.")
             val categories = input.str("categories").trim()
-            val parsed = elementObjectLocal(fetchJsonLocal(instance + "/search?q=" + encodeComponentLocal(query) + "&format=json" + if (categories.isNotEmpty()) "&categories=" + encodeComponentLocal(categories) else ""))
+            val parsed = elementObjectLocal(fetchJsonLocal(instance + "/search?q=" + encodeComponentLocal(query) + "&format=json" + if (categories.isNotEmpty()) "&categories=" + encodeComponentLocal(categories) else "", allowPrivate = true))
             val results = elementArrayLocal(parsed["results"]).map { elementObjectLocal(it) }
             if (results.isEmpty()) return "SearXNG found no results for \"$query\"."
             return results.take(10).mapIndexed { i, r ->
@@ -2583,14 +2596,19 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
 
         if (name == "firecrawl_scrape") {
-            val key = requireResearchKey("Firecrawl", researchApiKeyFor(name, preferences))
+            val base = preferences.str("firecrawlBaseUrl").trim().trimEnd('/').ifEmpty { "https://api.firecrawl.dev" }
+            val key = researchApiKeyFor(name, preferences)
+            if (key.isEmpty() && base == "https://api.firecrawl.dev") {
+                throw IllegalStateException("Firecrawl is not configured. Add its free API key in Capabilities settings, or self-host Firecrawl and set its base URL there.")
+            }
             val url = input.str("url").trim()
             if (url.isEmpty()) throw IllegalArgumentException("firecrawl_scrape requires a URL.")
             val body = buildJsonObject {
                 put("url", url)
                 put("formats", buildJsonArray { add(JsonPrimitive("markdown")) })
             }
-            val parsed = elementObjectLocal(postJsonLocal("https://api.firecrawl.dev/v2/scrape", body, mapOf("Authorization" to "Bearer $key"), localImageHttpClient))
+            val headers = if (key.isNotEmpty()) mapOf("Authorization" to "Bearer $key") else emptyMap()
+            val parsed = elementObjectLocal(postJsonLocal(base + "/v2/scrape", body, headers, localImageHttpClient))
             if (parsed["success"] == JsonPrimitive(false)) throw IllegalStateException("Firecrawl failed: " + parsed.str("error").ifEmpty { "unknown error" })
             val markdown = elementObjectLocal(parsed["data"]).str("markdown")
             if (markdown.isEmpty()) throw IllegalStateException("Firecrawl returned no Markdown content for this URL.")
@@ -2729,7 +2747,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             throw IllegalStateException("SQL connection failed: " + (error.message ?: "could not connect").take(400))
         } ?: throw IllegalStateException("SQL connection failed: the PostgreSQL driver rejected the connection string.")
         try {
-            connection.readOnly = true
+            connection.setReadOnly(true)
             connection.createStatement().use { statement ->
                 statement.queryTimeout = 15
                 statement.executeQuery(sql).use { resultSet ->
