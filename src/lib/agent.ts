@@ -32,6 +32,7 @@ import {
   resolveSearxngInstance,
 } from "./research-tools";
 import { VOICE_MUTATION_TOOLS, VOICE_TOOL_NAME, commitVoiceMutation, voiceToolsConfigured } from "./voice-tools";
+import { PUBLIC_API_TOOLS, PUBLIC_API_TOOL_NAMES, executePublicApiTool } from "./public-api-tools";
 import { getAppPreferences } from "./preferences-store";
 import {
   clearRunCancellation,
@@ -223,13 +224,14 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
     ...(preferences.pdfTools ? [...PDF_READ_TOOLS, ...PDF_MUTATION_TOOLS] : []),
   ];
   const researchTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? RESEARCH_TOOLS : [];
+  const publicApiTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? PUBLIC_API_TOOLS : [];
   const searxngTools = researchTools.length && resolveSearxngInstance(preferences) ? SEARXNG_TOOLS : [];
   const searchApiTools = !directChat && preferences.networkEgress && preferences.searchApiTools && preferences.toolAccess !== "on_demand" ? availableSearchApiTools(preferences) : [];
   const dataToolList = !directChat && preferences.dataTools ? DATA_TOOLS : [];
   const sqlToolList = !directChat && preferences.networkEgress && preferences.sqlTools && isSqlConfigured(preferences.sqlConnectionString) ? SQL_TOOLS : [];
   const voiceToolList = !directChat && preferences.networkEgress && preferences.voiceTools && voiceToolsConfigured(preferences) ? VOICE_MUTATION_TOOLS : [];
   const fileTools = directChat ? [] : HARNESS_TOOLS.filter((tool) => preferences.fileTools || !MUTATING_TOOLS.has(tool.name));
-  const availableTools = directChat ? [] : [...fileTools, ...(codeSandboxEnabled ? [codeSandboxTool()] : []), ...webTools, ...exaTools, ...dataToolList, ...researchTools, ...searxngTools, ...searchApiTools, ...mediaTools, ...sqlToolList, ...voiceToolList, ...remoteTools];
+  const availableTools = directChat ? [] : [...fileTools, ...(codeSandboxEnabled ? [codeSandboxTool()] : []), ...webTools, ...exaTools, ...dataToolList, ...researchTools, ...publicApiTools, ...searxngTools, ...searchApiTools, ...mediaTools, ...sqlToolList, ...voiceToolList, ...remoteTools];
   if (state.pendingResults.length) {
     appendToolResults(provider.protocol, state.messages, state.pendingResults);
     state.pendingResults = [];
@@ -379,6 +381,8 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
               ? await executeWebTool(call.name, call.input, signal)
               : RESEARCH_TOOL_NAMES.has(call.name)
                 ? await executeResearchTool(call.name, call.input, { signal, preferences })
+                : PUBLIC_API_TOOL_NAMES.has(call.name)
+                  ? await executePublicApiTool(call.name, call.input, signal)
                 : DATA_TOOL_NAMES.has(call.name)
                   ? await executeDataReadTool(session.projectId, call.name, call.input)
                   : MEDIA_READ_TOOL_NAMES.has(call.name)
