@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { connectors } from "@/db/schema";
 import { connectorDTO, discoverConnector } from "@/lib/connectors";
-import { apiError, requiredString } from "@/lib/http";
+import { apiError, requiredString, readJsonBody } from "@/lib/http";
 import { decryptSecret } from "@/lib/secrets";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +13,7 @@ export async function POST(request: NextRequest) {
   let id = "";
   let credential = "";
   try {
-    const body = await request.json() as { id?: string };
+    const body = await readJsonBody(request, 64000) as { id?: string };
     id = requiredString(body.id, "Connector ID", 80);
     const [row] = await db.select().from(connectors).where(eq(connectors.id, id)).limit(1);
     if (!row) throw new Error("Connector not found.");

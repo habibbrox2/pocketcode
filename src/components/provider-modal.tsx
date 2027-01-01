@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   ArrowRight,
   Bot,
@@ -93,13 +93,22 @@ export function ProviderModal({
   const [models, setModels] = useState<string[]>([]);
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
   const [selectedPresetNames, setSelectedPresetNames] = useState<string[]>([]);
+  const [makeActive, setMakeActive] = useState(true);
 
-  useEffect(() => {
-    if (!open) return;
+  // Reset the form when a new editing session opens (render-phase adjustment
+  // per React docs instead of syncing props in an effect). Activation is
+  // seeded from the provider's current state — editing never silently
+  // activates an inactive provider.
+  const sessionKey = open ? `provider:${provider?.id ?? "new"}` : null;
+  const [activeSession, setActiveSession] = useState<string | null>(null);
+  if (sessionKey !== null && sessionKey !== activeSession) {
+    setActiveSession(sessionKey);
     setError("");
     setTestResult(null);
     setModels([]);
     setSelectedModels([]);
+    setSelectedPresetNames([]);
+    setMakeActive(provider?.isActive ?? true);
     setForm(provider ? {
       name: provider.name,
       protocol: provider.protocol,
@@ -109,7 +118,7 @@ export function ProviderModal({
       maxTokens: provider.maxTokens,
       temperature: provider.temperature,
     } : emptyForm);
-  }, [open, provider]);
+  }
 
   const update = <K extends keyof Form>(key: K, value: Form[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -175,7 +184,7 @@ export function ProviderModal({
       const result = await parseApiResponse<{ provider: ProviderDTO; workspace: BootstrapDTO }>(await apiFetch(provider ? `/api/providers/${provider.id}` : "/api/providers", {
         method: provider ? "PATCH" : "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...form, isActive: true, ...(modelsToSave ? { models: modelsToSave } : {}) }),
+        body: JSON.stringify({ ...form, isActive: provider ? makeActive : true, ...(modelsToSave ? { models: modelsToSave } : {}) }),
       }));
       await onSaved(result.provider, result.workspace);
     } catch (cause) {
@@ -244,13 +253,14 @@ export function ProviderModal({
               <label><span>Temperature · {form.temperature.toFixed(1)}</span><input className="range" type="range" min={0} max={2} step={0.1} value={form.temperature} onChange={(event) => update("temperature", Number(event.target.value))} /></label>
             </div>
           </details>
+          {provider && <label className="provider-active-toggle"><input type="checkbox" checked={makeActive} disabled={provider.isActive} onChange={(event) => setMakeActive(event.target.checked)} /><span>Make this the active provider{provider.isActive && <small> — currently active; activating another provider replaces it</small>}</span></label>}
           <div className="security-note"><LockKeyhole size={17} /><p><strong>Server-side credential storage.</strong> New keys are AES-256-GCM encrypted before PostgreSQL storage. Browser responses contain only the last-four hint. Your hosting environment still needs its own access controls.</p></div>
           {error && <div className="inline-result error"><CircleAlert size={17} /><div><strong>Provider request failed</strong><p>{error}</p></div></div>}
           {testResult && <div className="inline-result success"><Check size={17} /><div><strong>Connected in {testResult.latencyMs} ms</strong><p>Model response: {testResult.reply}</p></div></div>}
         </div>
         <footer className="modal-footer">
           {provider ? <button className="danger-button" onClick={remove} disabled={busy !== null}><Trash2 size={15} /> Delete</button> : <span className="test-cost-note">Testing sends one minimal model request.</span>}
-          <div><button className="button button-ghost small" onClick={test} disabled={busy !== null || !form.baseUrl || !form.model}>{busy === "test" ? <LoaderCircle className="spin" size={16} /> : <PlugZap size={16} />} Test connection</button><button className="button button-primary small" onClick={save} disabled={busy !== null || !form.name || !form.baseUrl || !form.model}>{busy === "save" ? <LoaderCircle className="spin" size={16} /> : <ArrowRight size={16} />} Save & use</button></div>
+          <div><button className="button button-ghost small" onClick={test} disabled={busy !== null || !form.baseUrl || !form.model}>{busy === "test" ? <LoaderCircle className="spin" size={16} /> : <PlugZap size={16} />} Test connection</button><button className="button button-primary small" onClick={save} disabled={busy !== null || !form.name || !form.baseUrl || !form.model}>{busy === "save" ? <LoaderCircle className="spin" size={16} /> : <ArrowRight size={16} />} {provider ? "Save changes" : "Save & use"}</button></div>
         </footer>
       </section>
     </div>

@@ -15,10 +15,14 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+
+/** Raised when an in-flight provider request is cancelled by the user. */
+class ProviderCancelledException : IllegalStateException("Cancelled by user.")
 
 data class LocalProviderTool(
     val name: String,
@@ -80,9 +84,17 @@ object LocalProviderClient {
         return result
     }
 
-    private fun execute(request: Request, credential: String): String {
+    private fun execute(
+        request: Request,
+        credential: String,
+        isCancelled: () -> Boolean = { false },
+        registerCall: (Call) -> Unit = {},
+        unregisterCall: (Call) -> Unit = {},
+    ): String {
+        val call = http.newCall(request)
+        registerCall(call)
         try {
-            http.newCall(request).execute().use { response ->
+            call.execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     var detail = body.take(700)
@@ -103,7 +115,10 @@ object LocalProviderClient {
                 return body
             }
         } catch (error: IOException) {
+            if (call.isCanceled() || isCancelled()) throw ProviderCancelledException()
             throw IllegalStateException("Provider request failed: ${error.message ?: "network error"}")
+        } finally {
+            unregisterCall(call)
         }
     }
 
@@ -116,32 +131,81 @@ object LocalProviderClient {
         }
     }
 
+    private fun isBadRequest(message: String): Boolean =
+        Regex("(^|\\s)400(\\s|:|$)").containsMatchIn(message)
+
     private fun rejectsTemperature(message: String): Boolean {
         val mentionsTemperature = message.contains("temperature", ignoreCase = true)
-        val isBadRequest = Regex("(^|\\s)400(\\s|:|$)").containsMatchIn(message)
         val rejectsValue = listOf("unsupported", "must be", "not supported", "invalid", "only")
             .any { message.contains(it, ignoreCase = true) }
-        return isBadRequest && mentionsTemperature && rejectsValue
+        return isBadRequest(message) && mentionsTemperature && rejectsValue
     }
 
-    private fun post(connection: LocalProviderConnection, body: JsonObject): String {
+    private fun rejectsModeParams(message: String): Boolean =
+        isBadRequest(message) && Regex("(thinking|reasoning)", RegexOption.IGNORE_CASE).containsMatchIn(message)
+
+    /**
+     * Extra request params for a chat mode, mirroring the web provider:
+     * Anthropic extended thinking or OpenAI-compatible reasoning effort.
+     * Callers fall back to no mode params if the endpoint rejects them.
+     */
+    private fun modeParams(protocol: String, mode: String?, maxTokens: Int): JsonObject {
+        if (mode != "reasoning") return buildJsonObject { }
+        if (protocol == "anthropic") {
+            if (maxTokens < 2048) return buildJsonObject { }
+            return buildJsonObject {
+                put("thinking", buildJsonObject {
+                    put("type", "enabled")
+                    put("budget_tokens", minOf(8192, maxTokens / 2))
+                })
+            }
+        }
+        return buildJsonObject { put("reasoning_effort", "high") }
+    }
+
+    private fun post(
+        connection: LocalProviderConnection,
+        body: JsonObject,
+        isCancelled: () -> Boolean = { false },
+        registerCall: (Call) -> Unit = {},
+        unregisterCall: (Call) -> Unit = {},
+    ): String {
         val request = Request.Builder()
             .url(endpointFor(connection))
             .post(body.toString().toRequestBody(jsonMedia))
             .apply { headers(connection).forEach { (key, value) -> header(key, value) } }
             .build()
-        return execute(request, connection.apiKey)
+        return execute(request, connection.apiKey, isCancelled, registerCall, unregisterCall)
     }
 
-    private fun postWithTemperatureFallback(
+    private fun postWithFallbacks(
         connection: LocalProviderConnection,
-        buildBody: (Boolean) -> JsonObject,
+        buildBody: (includeTemperature: Boolean, includeMode: Boolean) -> JsonObject,
+        hasModeParams: Boolean,
+        includeTemperature: Boolean,
+        isCancelled: () -> Boolean,
+        registerCall: (Call) -> Unit,
+        unregisterCall: (Call) -> Unit,
     ): String {
         return try {
-            post(connection, buildBody(true))
+            post(connection, buildBody(includeTemperature, true), isCancelled, registerCall, unregisterCall)
         } catch (error: IllegalStateException) {
-            if (!rejectsTemperature(error.message.orEmpty())) throw error
-            post(connection, buildBody(false))
+            if (error is ProviderCancelledException || isCancelled()) throw ProviderCancelledException()
+            val message = error.message.orEmpty()
+            if (hasModeParams && rejectsModeParams(message)) {
+                return post(connection, buildBody(includeTemperature, false), isCancelled, registerCall, unregisterCall)
+            }
+            if (rejectsTemperature(message)) {
+                if (!includeTemperature) throw error
+                return post(connection, buildBody(false, hasModeParams), isCancelled, registerCall, unregisterCall)
+            }
+            if (
+                hasModeParams && isBadRequest(message) &&
+                (message.contains("unsupported", ignoreCase = true) || message.contains("invalid", ignoreCase = true))
+            ) {
+                return post(connection, buildBody(includeTemperature, false), isCancelled, registerCall, unregisterCall)
+            }
+            throw error
         }
     }
 
@@ -152,17 +216,30 @@ object LocalProviderClient {
         tools: List<LocalProviderTool> = emptyList(),
         maxTokens: Int = connection.maxTokens,
         temperature: Double = connection.temperature,
+        mode: String? = null,
+        isCancelled: () -> Boolean = { false },
+        registerCall: (Call) -> Unit = {},
+        unregisterCall: (Call) -> Unit = {},
     ): LocalProviderReply {
-        val common: (Boolean) -> JsonObject = { includeTemperature ->
+        val extra = modeParams(connection.protocol, mode, maxTokens)
+        val hasModeParams = extra.isNotEmpty()
+        // Anthropic rejects a custom temperature alongside extended thinking.
+        val initialTemperature = !(connection.protocol == "anthropic" && hasModeParams)
+        val common: (Boolean, Boolean) -> JsonObject = { includeTemperature, includeMode ->
             buildJsonObject {
                 put("model", connection.model)
                 put("max_tokens", maxTokens)
-                if (includeTemperature) put("temperature", temperature)
+                if (includeTemperature && !(connection.protocol == "anthropic" && hasModeParams)) {
+                    put("temperature", temperature)
+                }
+                if (includeMode) extra.forEach { (key, value) -> put(key, value) }
             }
         }
         if (connection.protocol == "anthropic") {
-            val body = postWithTemperatureFallback(connection) { includeTemperature ->
-                JsonObject(common(includeTemperature).toMutableMap().apply {
+            val body = postWithFallbacks(
+                connection,
+                { includeTemperature, includeMode ->
+                JsonObject(common(includeTemperature, includeMode).toMutableMap().apply {
                     put("system", JsonPrimitive(system))
                     put("messages", messages)
                     if (tools.isNotEmpty()) {
@@ -177,7 +254,13 @@ object LocalProviderClient {
                         })
                     }
                 })
-            }
+                },
+                hasModeParams,
+                initialTemperature,
+                isCancelled,
+                registerCall,
+                unregisterCall,
+            )
             val data = parseJsonObject(body)
             val blocks = data.arr("content") ?: buildJsonArray { }
             val textParts = mutableListOf<String>()
@@ -210,8 +293,10 @@ object LocalProviderClient {
             add(buildJsonObject { put("role", "system"); put("content", system) })
             messages.forEach { add(it) }
         }
-        val body = postWithTemperatureFallback(connection) { includeTemperature ->
-            JsonObject(common(includeTemperature).toMutableMap().apply {
+        val body = postWithFallbacks(
+            connection,
+            { includeTemperature, includeMode ->
+            JsonObject(common(includeTemperature, includeMode).toMutableMap().apply {
                 put("messages", allMessages)
                 if (tools.isNotEmpty()) {
                     put("tools", buildJsonArray {
@@ -229,7 +314,13 @@ object LocalProviderClient {
                     put("tool_choice", JsonPrimitive("auto"))
                 }
             })
-        }
+            },
+            hasModeParams,
+            initialTemperature,
+            isCancelled,
+            registerCall,
+            unregisterCall,
+        )
         val data = parseJsonObject(body)
         val message = data.arr("choices")?.firstOrNull()?.jsonObject?.obj("message")
             ?: throw IllegalStateException("Provider returned no assistant message.")

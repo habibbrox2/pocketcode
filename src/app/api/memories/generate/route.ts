@@ -5,14 +5,14 @@ import { messages, memories, providers, sessions } from "@/db/schema";
 import { callProvider } from "@/lib/provider";
 import { decryptSecret } from "@/lib/secrets";
 import { getAppPreferences } from "@/lib/preferences-store";
-import { apiError, requiredString } from "@/lib/http";
+import { apiError, requiredString, readJsonBody } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 90;
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json() as { sessionId?: string };
+    const body = await readJsonBody(request, 64000) as { sessionId?: string };
     const sessionId = requiredString(body.sessionId, "Session ID", 80);
     const [session] = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!session?.providerId) throw new Error("Connect a provider to generate memory.");

@@ -1,4 +1,5 @@
 import { validateBaseUrl } from "./provider";
+import { fetchOutbound, privateOutboundAllowed } from "./url-security";
 import type { ProviderProtocol } from "./types";
 
 export function modelListUrl(protocol: ProviderProtocol, baseUrl: string): string {
@@ -37,10 +38,13 @@ export async function fetchProviderModels(input: {
 
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetchOutbound(url, {
       headers,
       signal: AbortSignal.timeout(20_000),
       cache: "no-store",
+    }, {
+      allowPrivate: privateOutboundAllowed("provider"),
+      label: "Provider URL",
     });
   } catch (error) {
     throw new Error(`Could not reach the provider model list: ${error instanceof Error ? error.message : "network error"}`);

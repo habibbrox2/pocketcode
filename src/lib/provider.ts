@@ -1,4 +1,5 @@
 import type { ProviderProtocol } from "./types";
+import { assertOutboundUrl, fetchOutbound, privateOutboundAllowed } from "./url-security";
 
 export type ToolCall = {
   id: string;
@@ -49,11 +50,42 @@ export type ProviderTool = {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function validateBaseUrl(value: string) {
-  const url = new URL(value);
-  if (!['http:', 'https:'].includes(url.protocol)) {
-    throw new Error("Provider URL must use HTTP or HTTPS.");
-  }
+  const url = assertOutboundUrl(value, {
+    allowPrivate: privateOutboundAllowed("provider"),
+    allowQuery: false,
+    allowHash: false,
+    label: "Provider URL",
+  });
   return url.toString().replace(/\/$/, "");
+}
+
+function combineSignals(signals: Array<AbortSignal | undefined>): AbortSignal {
+  const present = signals.filter((signal): signal is AbortSignal => Boolean(signal));
+  const timeout = AbortSignal.timeout(60_000);
+  if (!present.length) return timeout;
+  const anyFn = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  if (typeof anyFn === "function") return anyFn([...present, timeout]);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  for (const signal of [...present, timeout]) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  }
+  return controller.signal;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError" || /aborted/i.test(error.message));
+}
+
+function isNonRetryableProviderError(message: string): boolean {
+  return /^(4\d\d)/.test(message)
+    || /private, loopback, or link-local/i.test(message)
+    || /must use HTTP or HTTPS/i.test(message)
+    || /embedded credentials/i.test(message)
+    || /must not contain a (query|fragment)/i.test(message)
+    || /redirect/i.test(message)
+    || /aborted/i.test(message);
 }
 
 export function endpointFor(connection: ProviderConnection, test = false) {
@@ -77,22 +109,35 @@ async function readError(response: Response) {
   return `${response.status} ${response.statusText}: ${detail || "No error detail returned"}`;
 }
 
-async function request(connection: ProviderConnection, init: RequestInit, retries = 1) {
+async function request(connection: ProviderConnection, init: RequestInit, retries = 1, callerSignal?: AbortSignal) {
   let lastError = "";
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (callerSignal?.aborted) {
+      const aborted = new Error("Provider request aborted.");
+      aborted.name = "AbortError";
+      throw aborted;
+    }
     try {
-      const response = await fetch(endpointFor(connection), {
+      const response = await fetchOutbound(endpointFor(connection), {
         ...init,
-        signal: AbortSignal.timeout(60_000),
+        signal: combineSignals([callerSignal]),
         cache: "no-store",
+      }, {
+        allowPrivate: privateOutboundAllowed("provider"),
+        label: "Provider URL",
       });
       if (response.ok) return response;
       lastError = await readError(response);
       const retryable = response.status === 429 || response.status >= 500;
       if (!retryable || attempt === retries) throw new Error(lastError);
     } catch (error) {
+      if (isAbortError(error) || callerSignal?.aborted) {
+        const aborted = new Error("Provider request aborted.");
+        aborted.name = "AbortError";
+        throw aborted;
+      }
       lastError = error instanceof Error ? error.message : "Provider request failed";
-      if (attempt === retries || /^(4\d\d)/.test(lastError)) throw new Error(lastError);
+      if (attempt === retries || isNonRetryableProviderError(lastError)) throw new Error(lastError);
     }
     await sleep(600 * (attempt + 1));
   }
@@ -126,12 +171,13 @@ async function requestWithFallbacks(
   retries: number,
   hasModeParams: boolean,
   includeTemperature: boolean,
+  callerSignal?: AbortSignal,
 ) {
   const send = (body: Record<string, unknown>) => request(connection, {
     method: "POST",
     headers: headers(connection),
     body: JSON.stringify(body),
-  }, retries);
+  }, retries, callerSignal);
   try {
     return await send(buildBody(includeTemperature, true));
   } catch (error) {
@@ -169,6 +215,7 @@ export async function callProvider(
     maxTokens?: number;
     retries?: number;
     mode?: ChatMode;
+    signal?: AbortSignal;
   },
 ): Promise<ProviderReply> {
   const maxTokens = options.maxTokens ?? connection.maxTokens;
@@ -194,7 +241,7 @@ export async function callProvider(
         description: tool.description,
         input_schema: tool.inputSchema,
       })),
-    }), options.retries ?? 1, hasModeParams, includeTemperature);
+    }), options.retries ?? 1, hasModeParams, includeTemperature, options.signal);
     const data = (await response.json()) as {
       content?: Array<Record<string, unknown>>;
       usage?: { input_tokens?: number; output_tokens?: number };
@@ -234,7 +281,7 @@ export async function callProvider(
       },
     })),
     tool_choice: options.tools?.length ? "auto" : undefined,
-  }), options.retries ?? 1, hasModeParams, includeTemperature);
+  }), options.retries ?? 1, hasModeParams, includeTemperature, options.signal);
   const data = (await response.json()) as {
     choices?: Array<{ message?: Record<string, unknown> }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -262,7 +309,7 @@ export async function callProvider(
   };
 }
 
-export async function testProvider(connection: ProviderConnection) {
+export async function testProvider(connection: ProviderConnection, signal?: AbortSignal) {
   const started = Date.now();
   const reply = await callProvider(
     { ...connection, maxTokens: 32, temperature: 0 },
@@ -270,6 +317,7 @@ export async function testProvider(connection: ProviderConnection) {
       system: "You are a connectivity check. Reply with exactly: CONNECTION_OK",
       messages: [{ role: "user", content: "Check this connection." }],
       maxTokens: 32,
+      signal,
     },
   );
   return {

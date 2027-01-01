@@ -5,6 +5,7 @@ import "./globals.css";
 import "./native-screens.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
   title: { default: "Pocket Code", template: "%s · Pocket Code" },
   description: "Pocket Code — your provider, your pocket. Mobile coding workspace with custom Anthropic and OpenAI-compatible providers, human-approved tools, and persistent coding sessions.",
   applicationName: "Pocket Code",

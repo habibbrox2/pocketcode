@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { projectFiles } from "@/db/schema";
-import { apiError, requiredString } from "@/lib/http";
+import { projectFiles, projects } from "@/db/schema";
+import { apiError, requiredString, readJsonBody } from "@/lib/http";
 import { fileDTO } from "@/lib/records";
 import { getBootstrap } from "@/lib/workspace";
 
@@ -18,10 +18,14 @@ function safePath(value: unknown) {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as { projectId?: string; path?: string; content?: string };
+    const body = (await readJsonBody(request, 4000000)) as { projectId?: string; path?: string; content?: string };
     const projectId = requiredString(body.projectId, "Project ID", 80);
     const path = safePath(body.path);
+    if (body.content !== undefined && typeof body.content !== "string") throw new Error("File content must be a string.");
     const content = typeof body.content === "string" ? body.content : "";
+    if (content.length > 1_000_000) throw new Error("Keep virtual files under 1 MB.");
+    const [project] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).limit(1);
+    if (!project) throw new Error("Project not found.");
     const [file] = await db.insert(projectFiles).values({ projectId, path, content }).returning();
     return NextResponse.json({ file: fileDTO(file), workspace: await getBootstrap() }, { status: 201 });
   } catch (error) {
@@ -31,7 +35,7 @@ export async function POST(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
-    const body = (await request.json()) as {
+    const body = (await readJsonBody(request, 4000000)) as {
       fileId?: string;
       content?: string;
       expectedUpdatedAt?: string;

@@ -138,7 +138,7 @@ export function Landing() {
                     <div className="preview-user">Audit the approval gate, then make rejected edits explicit.</div>
                     <div className="preview-thinking"><Sparkles size={13} /><span>Grounding in project files</span><i /><i /><i /></div>
                     <div className="preview-tool"><Search size={14} /><div><strong>search_files</strong><span>approval · 6 matches</span></div><Check size={14} /></div>
-                    <div className="preview-tool"><FileCode2 size={14} /><div><strong>read_file</strong><span>src/domain/approval.ts</span></div><Check size={14} /></div>
+                    <div className="preview-tool"><FileCode2 size={14} /><div><strong>read_file</strong><span>src/lib/agent.ts</span></div><Check size={14} /></div>
                     <div className="preview-diff"><span>AWAITING APPROVAL</span><code><b>−</b> state = decision</code><code><em>+</em> state = decision; audit()</code></div>
                   </div>
                   <div className="preview-composer"><span>Ask for a focused change…</span><ArrowUpRight size={16} /></div>

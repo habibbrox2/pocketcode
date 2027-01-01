@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { providers } from "@/db/schema";
-import { apiError } from "@/lib/http";
+import { apiError, readJsonBody } from "@/lib/http";
 import { testProvider, validateBaseUrl, type ProviderConnection } from "@/lib/provider";
 import { decryptSecret } from "@/lib/secrets";
 
@@ -13,7 +13,7 @@ export async function POST(request: NextRequest) {
   let providerId: string | undefined;
   let credential = "";
   try {
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = (await readJsonBody(request, 128000)) as Record<string, unknown>;
     providerId = typeof body.providerId === "string" ? body.providerId : undefined;
     const stored = providerId
       ? (await db.select().from(providers).where(eq(providers.id, providerId)).limit(1))[0]

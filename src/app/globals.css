@@ -391,3 +391,8 @@ a { color: inherit; text-decoration: none; }
   .system-core { transform: translate(-50%,-50%) !important; }
   .reveal-section { opacity: 1; transform: none; }
 }
+
+.provider-active-toggle { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 12px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 6px; background: #14171a; color: var(--text); font-size: 9px; cursor: pointer; }
+.provider-active-toggle input { margin-top: 1px; accent-color: var(--accent); }
+.provider-active-toggle small { color: var(--faint); font-size: 8px; }
+.provider-active-toggle:has(input:disabled) { cursor: default; opacity: .75; }

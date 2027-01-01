@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -51,11 +51,16 @@ export function FilesView({
   const filtered = useMemo(() => project.files.filter((file) => file.path.toLowerCase().includes(query.toLowerCase()) || file.content.toLowerCase().includes(query.toLowerCase())), [project.files, query]);
   const dirty = selected ? draft !== selected.content : false;
 
-  useEffect(() => {
+  // Reset the draft when a different file (or a newer saved version) is
+  // selected — render-phase adjustment per React docs instead of an effect.
+  const draftKey = `${selected?.id ?? ""}:${selected?.updatedAt ?? ""}`;
+  const [syncedDraftKey, setSyncedDraftKey] = useState(draftKey);
+  if (draftKey !== syncedDraftKey) {
+    setSyncedDraftKey(draftKey);
     setDraft(selected?.content ?? "");
     setError("");
     setNotice("");
-  }, [selected?.id, selected?.updatedAt, selected?.content]);
+  }
 
   const save = async () => {
     if (!selected || !dirty) return;

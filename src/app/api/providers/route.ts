@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { providers } from "@/db/schema";
-import { apiError, requiredString } from "@/lib/http";
+import { apiError, requiredString, readJsonBody } from "@/lib/http";
 import { providerDTO } from "@/lib/records";
 import { encryptSecret, secretHint } from "@/lib/secrets";
 import { validateBaseUrl } from "@/lib/provider";
@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = (await readJsonBody(request, 128000)) as Record<string, unknown>;
     const protocol = body.protocol === "anthropic" ? "anthropic" : "openai";
     const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
     const existing = await db.select({ id: providers.id, isActive: providers.isActive }).from(providers);

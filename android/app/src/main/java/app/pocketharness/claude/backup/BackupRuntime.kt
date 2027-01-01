@@ -1,6 +1,8 @@
 package app.pocketharness.claude.backup
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -34,8 +36,14 @@ object BackupRuntime {
             manager?.let { return it }
             val created = BackupManager(context.applicationContext)
             manager = created
-            created.recoverIfNeeded()
-            created.catchUpIfDirty()
+            // Interrupted-restore recovery does file IO and a full data apply.
+            // Run it on the IO dispatcher so startup (called from the main
+            // thread) is not doing disk work itself; completion is still
+            // awaited so the embedded server never serves pre-restore state.
+            runBlocking(Dispatchers.IO) {
+                created.recoverIfNeeded()
+                created.catchUpIfDirty()
+            }
             return created
         }
     }

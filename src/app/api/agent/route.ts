@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { startAgentRun } from "@/lib/agent";
-import { apiError, requiredString } from "@/lib/http";
+import { apiError, requiredString, readJsonBody } from "@/lib/http";
 import { getBootstrap } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
@@ -8,7 +8,7 @@ export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as { sessionId?: string; prompt?: string; mode?: string; attachments?: Array<{ name?: string; mime?: string; data?: string; size?: number }> };
+    const body = (await readJsonBody(request, 16000000)) as { sessionId?: string; prompt?: string; mode?: string; attachments?: Array<{ name?: string; mime?: string; data?: string; size?: number }> };
     const sessionId = requiredString(body.sessionId, "Session ID", 80);
     const prompt = requiredString(body.prompt, "Task", 20_000);
     const attachments = (body.attachments ?? []).slice(0, 3).map((item) => ({
