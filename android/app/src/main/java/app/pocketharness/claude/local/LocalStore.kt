@@ -211,10 +211,33 @@ class LocalStore(context: Context) {
 
     suspend fun ensureSeed() {
         if (get("preference", "default") == null) put("preference", "default", defaultPreferences)
-        if (get("catalog", "seeded") != null) return
-        // Intentionally no default/demo project: a fresh install starts with
-        // zero projects and the user creates their first project from the UI.
-        put("catalog", "seeded", buildJsonObject { put("at", nowIso()) })
+        if (get("catalog", "seeded-v2") != null) return
+        // First run (or an older install that never got past first run) starts
+        // with a starter project so the app opens directly into a chat
+        // session; buildBootstrap creates that first session automatically.
+        // The v2 marker keeps this one-time: deleting every project later
+        // still lands on the create-project screen, by design.
+        if (list("project").isEmpty()) {
+            val projectId = newId()
+            val timestamp = nowIso()
+            val slug = "my-project-${projectId.take(6)}"
+            put("project", projectId, buildJsonObject {
+                put("id", projectId)
+                put("name", "My project")
+                put("slug", slug)
+                put("rootPath", "/workspace/$slug")
+                put("description", "Your first Pocket Code project. Ask the agent to inspect or edit the files here, or connect a provider in Settings to start building.")
+                put("isPinned", false)
+                put("createdAt", timestamp)
+                put("updatedAt", timestamp)
+            })
+            seedFile(
+                projectId,
+                "README.md",
+                "# My project\n\nWelcome to Pocket Code. This starter project is yours to rename, delete, or fill with real work.\n\n## Next steps\n\n1. Connect an AI provider in Settings (API key + model).\n2. Start a chat and ask the agent to inspect the workspace.\n3. Create a new project whenever you want a separate codebase.\n",
+            )
+        }
+        put("catalog", "seeded-v2", buildJsonObject { put("at", nowIso()) })
     }
 
     private suspend fun seedFile(projectId: String, path: String, content: String) {

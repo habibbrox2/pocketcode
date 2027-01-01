@@ -131,7 +131,19 @@ export function Workspace() {
         setInitialLoading(false);
         return;
       }
-      load(preferences.sessionId);
+      void (async () => {
+        if (await load(preferences.sessionId)) return;
+        if (!embeddedLocal) return;
+        // The embedded server may still be binding its socket when the
+        // WebView runs this first load; retry quietly a few times before
+        // surfacing the fatal "Workspace unavailable" screen.
+        for (let attempt = 1; attempt <= 4; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+          if (cancelled) return;
+          if (await load(preferences.sessionId, true)) return;
+        }
+        if (!cancelled) void load(preferences.sessionId);
+      })();
     });
     return () => { cancelled = true; };
   }, [load]);
