@@ -72,7 +72,7 @@ export function AppScreen(props: ScreenProps) {
   });
   return <><ScreenHeader title="App" onBack={props.onBack} /><div className="native-screen-scroll">
     <NativeSectionLabel>Startup and feedback</NativeSectionLabel>
-    <NativeCard><NativeRow title="Haptic feedback" description="Vibrate on native navigation and approval actions" toggle={{ checked: p.haptics, onChange: (value) => props.onPreference({ haptics: value }) }} /><NativeRow title="Always full screen in chats and sessions" description="Hides the bottom tab bar. The More menu still opens every section." toggle={{ checked: p.fullScreen, onChange: (value) => props.onPreference({ fullScreen: value }) }} /></NativeCard>
+    <NativeCard><NativeRow title="Haptic feedback" description="Vibrate on native navigation and approval actions" toggle={{ checked: p.haptics, onChange: (value) => props.onPreference({ haptics: value }) }} /><NativeRow title="Always full screen in chats and sessions" description="Immersive layout for chats and code with minimal chrome. Navigation stays in the side drawer." toggle={{ checked: p.fullScreen, onChange: (value) => props.onPreference({ fullScreen: value }) }} /></NativeCard>
     <NativeSectionLabel>Security</NativeSectionLabel>
     <NativeCard><NativeRow icon={<LockKeyhole size={21} />} title="App lock" description={nativeAvailable ? "Require Android biometric or device credential authentication on launch and resume" : "Available in the Android shell. Browser preview cannot invoke device unlock."} toggle={{ checked: p.appLock, disabled: !nativeAvailable, onChange: (value) => props.onPreference({ appLock: value }) }} /></NativeCard>
     <NativeSectionLabel>Native integration</NativeSectionLabel>
