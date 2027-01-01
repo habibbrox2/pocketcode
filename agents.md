@@ -1,5 +1,60 @@
 # 📋 PocketCode GitHub Actions Workflow Flow
 
+## 🚫 Agent and Sponsor Name Policy
+
+Do not include the name of any AI agent, assistant, bot, model, or sponsor in a
+commit message, branch name, tag name, PR title, or any other Git, GitHub, or
+release metadata.
+
+- Keep names, identities, and sponsorship signatures out of commit messages and
+  branch names.
+- Remove agent or sponsor attribution from PR titles, release titles, tag names,
+  and commit trailers as well.
+- Before pushing, inspect all proposed changes, titles, metadata, and commit
+  history; correct any such attribution before pushing.
+- If any commit to be pushed contains an agent or sponsor name, rewrite or amend
+  the history before pushing or merging so the published history is clean.
+- If a name is added accidentally, correct the affected commit, branch, PR, or
+  release metadata before pushing.
+
+### Pre-push check
+
+```bash
+git diff --cached
+git log -n 20 --pretty=format:'%h %s%n%b'
+git branch --show-current
+```
+
+Do not push or release until agent and sponsor names have been removed from the
+branch and commit metadata.
+
+## 🤖 AI Agent Working Guidelines
+
+- After receiving a request, analyze it thoroughly and inspect the relevant
+  project instructions and code. Conduct research, consult official
+  documentation, and use the necessary tools. Consult another agent only when
+  independent work would materially help. If a tool or source is unavailable,
+  use a suitable alternative when possible.
+- Follow the project's established language, dependencies, architecture, and
+  conventions. Do not modify code outside those constraints or beyond the
+  requested scope.
+- Propose the best approach and explain the next logical steps when useful. If
+  the user does not respond, proceed with a reasonable, low-risk approach and
+  complete the requested work as far as possible rather than waiting
+  indefinitely.
+- Preserve the existing file format, typography, and formatting when editing
+  project content.
+- Do not include the name of any agent, AI model, or sponsor in commit messages
+  or branch names. Before pushing, inspect the branch name and all commits to
+  be pushed; remove any agent/sponsor names, signatures, or attribution notes
+  before publishing. Apply the same policy to other published GitHub or release
+  metadata as described above.
+- If a delegated agent or its model fails, retry using another available model
+  or provider when the environment supports it. Continue until the delegated
+  task succeeds or an alternative route is exhausted; if switching is
+  unavailable, continue directly where possible and report any remaining
+  blocker. Verify results before claiming success.
+
 ## 🌿 Branch Strategy
 
 | Branch | Purpose | Workflow Triggers |
@@ -110,7 +165,7 @@ git push -u origin feature/amazing-feature
 
 ### 3. Create Pull Request
 ```bash
-gh pr create --title "feat: amazing feature" --body "Description of changes" --base main --head feature/amazing-feature
+gh pr create --title "feat: amazing feature" --body "Description of changes" --base main --head feature-amazing-feature
 ```
 
 ### 4. Merge to Main
@@ -121,8 +176,7 @@ gh pr create --title "feat: amazing feature" --body "Description of changes" --b
 ### 5. Run Production Release (Manual)
 ```bash
 # Go to GitHub Actions → "Production Release with Auto-Tag"
-# Click "Run workflow"
-# Enter: tag_name=v1.1.0, release_title="PocketCode v1.1.0", release_notes="Your notes"
+# Click "Run workflow" → Enter tag_name=v1.1.0, release_title="PocketCode v1.1.0", release_notes="Your notes"
 # Click "Run workflow" → Watch the pipeline create the release and upload the APK
 ```
 
