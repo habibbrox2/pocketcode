@@ -144,6 +144,11 @@ export type BootstrapDTO = {
   connectors: ConnectorDTO[];
   integrations: {
     codeSandboxConfigured: boolean;
+    exaConfigured: boolean;
+    searchApisConfigured: boolean;
+    voiceToolsConfigured: boolean;
+    sqlConfigured: boolean;
+    searxngConfigured: boolean;
   };
 };
 

@@ -92,6 +92,24 @@ export async function getBootstrap(requestedSessionId?: string | null): Promise<
     connectors: connectorRows.map(connectorDTO),
     integrations: {
       codeSandboxConfigured: isCodeSandboxConfigured(),
+      exaConfigured: Boolean(process.env.EXA_API_KEY?.trim() || preferences.exaApiKey),
+      searchApisConfigured: Boolean(
+        process.env.BRAVE_API_KEY?.trim() || preferences.braveApiKey
+        || process.env.TAVILY_API_KEY?.trim() || preferences.tavilyApiKey
+        || process.env.SERPER_API_KEY?.trim() || preferences.serperApiKey
+        || process.env.FIRECRAWL_API_KEY?.trim() || preferences.firecrawlApiKey
+        || process.env.FIRECRAWL_BASE_URL?.trim() || preferences.firecrawlBaseUrl
+        || process.env.SERPAPI_API_KEY?.trim() || preferences.serpapiApiKey
+        || process.env.OPENWEATHER_API_KEY?.trim() || preferences.openWeatherApiKey
+        || process.env.GIPHY_API_KEY?.trim() || preferences.giphyApiKey
+        || process.env.UNSPLASH_ACCESS_KEY?.trim() || preferences.unsplashApiKey,
+      ),
+      voiceToolsConfigured: Boolean(
+        process.env.ELEVENLABS_API_KEY?.trim() || preferences.elevenLabsApiKey
+        || process.env.CARTESIA_API_KEY?.trim() || preferences.cartesiaApiKey,
+      ),
+      sqlConfigured: Boolean(process.env.SQL_TOOLS_CONNECTION_STRING?.trim() || preferences.sqlConnectionString),
+      searxngConfigured: Boolean(process.env.SEARXNG_URL?.trim() || preferences.searxngUrl),
     },
   };
 }

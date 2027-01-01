@@ -24,6 +24,8 @@ import {
   LoaderCircle,
   Mic2,
   Network,
+  PhoneCall,
+  PhoneOff,
   Paperclip,
   Play,
   Plus,
@@ -200,7 +202,7 @@ export function ChatView({
   session: SessionDTO;
   provider?: ProviderDTO;
   busy: boolean;
-  onSend: (prompt: string, attachments: AttachmentDTO[], mode?: "fast" | "reasoning") => void | Promise<boolean>;
+  onSend: (prompt: string, attachments: AttachmentDTO[], mode?: "fast" | "reasoning" | "direct") => void | Promise<boolean>;
   onRetry: (runId: string) => void;
   onResolve: (runId: string, decisions: Record<string, "approved" | "rejected">) => void;
   onOpenProvider: () => void;
@@ -232,6 +234,11 @@ export function ChatView({
   const [projectPicker, setProjectPicker] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [liveVoice, setLiveVoice] = useState(false);
+  const liveVoiceRef = useRef(false);
+  const liveListeningRef = useRef(false);
+  const liveSpeakingRef = useRef(false);
+  const liveSpokenIdRef = useRef<string | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const textInput = useRef<HTMLInputElement>(null);
@@ -316,12 +323,8 @@ export function ChatView({
     }
   };
 
-  const submit = () => {
-    const clean = draft.trim();
-    if (!clean || busy || !provider || pending.length) return;
-    const sentAttachments = attachments;
+  const sendPrompt = (clean: string, sentAttachments: AttachmentDTO[]) => {
     recordPromptUsage(clean);
-    setDraft(""); setAttachments([]);
     // A refused request must not silently discard what the user composed.
     const restore = () => {
       setDraft((current) => (current ? current : clean));
@@ -335,6 +338,14 @@ export function ChatView({
     } catch {
       restore();
     }
+  };
+
+  const submit = () => {
+    const clean = draft.trim();
+    if (!clean || busy || !provider || pending.length) return;
+    const sentAttachments = attachments;
+    setDraft(""); setAttachments([]);
+    sendPrompt(clean, sentAttachments);
   };
 
   // Keep the displayed model in sync when the provider/session default
@@ -410,7 +421,8 @@ export function ChatView({
   };
 
   const mode = selection?.mode ?? "fast";
-  const toggleMode = () => onSelectionChange?.({ mode: mode === "fast" ? "reasoning" : "fast" });
+  const modeLabel = mode === "fast" ? "Fast" : mode === "reasoning" ? "Reasoning" : "Direct";
+  const toggleMode = () => onSelectionChange?.({ mode: mode === "fast" ? "reasoning" : mode === "reasoning" ? "direct" : "fast" });
 
   const dictate = () => {
     if (speech.listening) { speech.stop(); return; }
@@ -423,13 +435,17 @@ export function ChatView({
     });
   };
 
+  const speakText = (content: string) => content.replace(/```[\s\S]*?```/g, " Code block omitted from speech. ").slice(0, 8000);
+
+  const voicePreset = () => ({ rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset]);
+
   const speakLatest = async () => {
     if (speaking) { await stopDeviceSpeech(); setSpeaking(false); return; }
     if (!isDeviceSpeechAvailable()) { notify("Speech synthesis is unavailable on this device.", true); return; }
     const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
     if (!latest) { notify("There is no assistant response to read yet."); return; }
-    const text = latest.content.replace(/```[\s\S]*?```/g, " Code block omitted from speech. ").slice(0, 8000);
-    const preset = { rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset];
+    const text = speakText(latest.content);
+    const preset = voicePreset();
     setSpeaking(true);
     try {
       await speakDeviceText({
@@ -444,6 +460,80 @@ export function ChatView({
       setSpeaking(false);
     }
   };
+
+  const stopLiveVoice = () => {
+    liveVoiceRef.current = false;
+    liveListeningRef.current = false;
+    liveSpeakingRef.current = false;
+    setLiveVoice(false);
+    speech.stop();
+    void stopDeviceSpeech().catch(() => undefined);
+    setSpeaking(false);
+  };
+
+  function beginLiveListening() {
+    if (!liveVoiceRef.current || liveListeningRef.current || liveSpeakingRef.current || busy || pending.length || !provider) return;
+    liveListeningRef.current = true;
+    speech.start({
+      language: preferences.dictationLanguage === "auto" ? preferences.voiceLanguage : preferences.dictationLanguage,
+      continuous: false,
+      onError: (message) => {
+        liveListeningRef.current = false;
+        if (liveVoiceRef.current) { notify(message, true); stopLiveVoice(); }
+      },
+      onTranscript: (text, final) => {
+        if (!final) return;
+        liveListeningRef.current = false;
+        if (!liveVoiceRef.current) return;
+        const prompt = text.trim();
+        if (!prompt) { beginLiveListening(); return; }
+        sendPrompt(prompt, []);
+      },
+    });
+  }
+
+  const startLiveVoice = () => {
+    if (!provider) { notify("Configure an AI provider before starting a voice conversation.", true); return; }
+    if (!speech.supported) { notify("Speech recognition is not available in this browser or Android WebView.", true); return; }
+    if (!isDeviceSpeechAvailable()) { notify("Speech synthesis is unavailable on this device.", true); return; }
+    const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
+    liveSpokenIdRef.current = latest?.id ?? null;
+    liveVoiceRef.current = true;
+    setLiveVoice(true);
+    notify("Live voice conversation started. Speak after the reply.");
+  };
+
+  useEffect(() => {
+    if (!liveVoice) { liveVoiceRef.current = false; return; }
+    if (busy || pending.length || liveSpeakingRef.current) return;
+    const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
+    if (latest && liveSpokenIdRef.current !== latest.id) {
+      liveSpokenIdRef.current = latest.id;
+      liveSpeakingRef.current = true;
+      const preset = voicePreset();
+      setSpeaking(true);
+      speakDeviceText({
+        text: speakText(latest.content),
+        language: preferences.voiceLanguage,
+        pitch: preset[0],
+        rate: preset[1] * preferences.speechRate,
+      })
+        .catch((error) => notify(error instanceof Error ? error.message : "Speech synthesis failed.", true))
+        .finally(() => {
+          liveSpeakingRef.current = false;
+          setSpeaking(false);
+          if (liveVoiceRef.current) beginLiveListening();
+        });
+      return;
+    }
+    beginLiveListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loop is driven by ref/state guards, not closure identity
+  }, [liveVoice, busy, pending.length, messages]);
+
+  useEffect(() => () => {
+    liveVoiceRef.current = false;
+    void stopDeviceSpeech().catch(() => undefined);
+  }, []);
 
   const imageSelected = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []).slice(0, 3 - attachments.length);
@@ -490,7 +580,7 @@ export function ChatView({
             {modelsLoading ? <div className="model-picker-status"><LoaderCircle className="spin" size={14} /> Loading models…</div> : filteredModels.length ? filteredModels.map((item) => <button key={item} type="button" aria-current={item === activeModel ? "true" : undefined} aria-label={`Select model ${item}`} className={item === activeModel ? "active" : ""} onClick={() => chooseModel(item)}><span>{item}</span>{item === activeModel && <Check size={14} />}</button>) : <div className="model-picker-status">No models match. Add one in provider settings.</div>}
           </div>}
         </div>
-        <button type="button" className={`chat-mode-pill${mode === "reasoning" ? " active" : ""}`} onClick={toggleMode} disabled={busy} aria-pressed={mode === "reasoning"} aria-label={`Mode: ${mode === "fast" ? "Fast" : "Reasoning"}. Tap to switch between Fast and Reasoning`}>{mode === "fast" ? "Fast" : "Reasoning"}</button>
+        <button type="button" className={`chat-mode-pill${mode === "reasoning" ? " active" : ""}`} onClick={toggleMode} disabled={busy} aria-pressed={mode === "reasoning"} aria-label={`Mode: ${modeLabel}. Tap to switch between Fast, Reasoning, and Direct`}>{modeLabel}</button>
         <div className="chat-control-wrap chat-control-context">
           <button type="button" className="chat-control-button" onClick={() => setOpenMenu(isContextPickerOpen ? null : "context")} disabled={busy} aria-haspopup="true" aria-expanded={isContextPickerOpen} aria-label={`Context: ${project.name}. Tap to switch context`}><span>Context: {project.name}</span><ChevronDown size={14} /></button>
           {isContextPickerOpen && <div className="model-picker-menu chat-control-menu context-picker-menu" aria-label="Select context">{(projects?.length ? projects : [project]).map((item) => <button key={item.id} type="button" aria-current={item.id === project.id ? "true" : undefined} aria-label={`Select context ${item.name}`} className={item.id === project.id ? "active" : ""} onClick={async () => { setOpenMenu(null); if (item.id !== project.id) await onSelectContext?.(item.id); }}><span>{item.name}</span>{item.id === project.id && <Check size={14} />}</button>)}</div>}
@@ -573,12 +663,13 @@ export function ChatView({
             <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
             <button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}{attachments.length > 1 && <button className="clear-attachments" onClick={() => setAttachments([])} aria-label="Clear all attachments">Clear all</button>}</div>}
           {speech.listening && <div className="dictation-status"><span className="dictation-pulse"><Mic2 size={14} /></span><span>Listening… speak naturally{preferences.liveTranscript ? "; interim words appear above" : ""}</span><button onClick={speech.stop}><Square size={12} /> Stop</button></div>}
+          {liveVoice && <div className="dictation-status"><span className="dictation-pulse"><PhoneCall size={14} /></span><span>{speaking ? "Speaking the reply…" : busy ? "Thinking…" : "Live voice conversation — speak when ready"}</span><button onClick={stopLiveVoice}><PhoneOff size={12} /> End</button></div>}
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />
           <div className="composer-model-label">{activeModel || "No model selected"}</div>
           <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
           }} placeholder={provider ? `Give ${provider.name} a grounded coding task…` : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
-          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button></div><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await parseApiResponse(await apiFetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) })); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
+          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className={liveVoice ? "active listening" : ""} onClick={liveVoice ? stopLiveVoice : startLiveVoice} aria-label={liveVoice ? "Stop live voice conversation" : "Start live voice conversation"}>{liveVoice ? <PhoneOff size={16} /> : <PhoneCall size={16} />}</button></div><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await parseApiResponse(await apiFetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) })); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
         </div>
         <p className="composer-disclaimer">Mutations always require approval. Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
       </div>}

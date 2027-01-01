@@ -4,10 +4,13 @@ import { requestDeviceBackupSync } from "./device-backup";
 
 export type { ChatMode };
 
+/** Chat modes include "direct": plain conversation with no tools (agent maps it to no provider params). */
+export type ChatSelectionMode = ChatMode | "direct";
+
 export type ChatSelection = {
   providerId?: string;
   model: string;
-  mode: ChatMode;
+  mode: ChatSelectionMode;
   contextId?: string;
   sessionId?: string;
 };
@@ -28,7 +31,7 @@ export async function loadChatSelection(): Promise<ChatSelection> {
     return {
       providerId: typeof parsed.providerId === "string" ? parsed.providerId : undefined,
       model: typeof parsed.model === "string" ? parsed.model : "",
-      mode: parsed.mode === "reasoning" ? "reasoning" : "fast",
+      mode: parsed.mode === "reasoning" || parsed.mode === "direct" ? parsed.mode : "fast",
       contextId: typeof parsed.contextId === "string" ? parsed.contextId : undefined,
       sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : undefined,
     };

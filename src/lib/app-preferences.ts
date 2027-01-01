@@ -4,6 +4,27 @@ export type AppPreferences = {
   appLock: boolean;
   connectorDiscovery: boolean;
   webSearch: boolean;
+  exaSearch: boolean;
+  exaApiKey: string;
+  imageTools: boolean;
+  pdfTools: boolean;
+  dataTools: boolean;
+  searchApiTools: boolean;
+  voiceTools: boolean;
+  sqlTools: boolean;
+  sqlConnectionString: string;
+  braveApiKey: string;
+  tavilyApiKey: string;
+  serperApiKey: string;
+  firecrawlApiKey: string;
+  serpapiApiKey: string;
+  openWeatherApiKey: string;
+  giphyApiKey: string;
+  unsplashApiKey: string;
+  elevenLabsApiKey: string;
+  cartesiaApiKey: string;
+  searxngUrl: string;
+  firecrawlBaseUrl: string;
   inlineVisualizations: boolean;
   fileTools: boolean;
   codeSandbox: boolean;
@@ -31,6 +52,27 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   appLock: false,
   connectorDiscovery: true,
   webSearch: false,
+  exaSearch: false,
+  exaApiKey: "",
+  imageTools: false,
+  pdfTools: true,
+  dataTools: true,
+  searchApiTools: false,
+  voiceTools: false,
+  sqlTools: false,
+  sqlConnectionString: "",
+  braveApiKey: "",
+  tavilyApiKey: "",
+  serperApiKey: "",
+  firecrawlApiKey: "",
+  serpapiApiKey: "",
+  openWeatherApiKey: "",
+  giphyApiKey: "",
+  unsplashApiKey: "",
+  elevenLabsApiKey: "",
+  cartesiaApiKey: "",
+  searxngUrl: "",
+  firecrawlBaseUrl: "",
   inlineVisualizations: true,
   fileTools: true,
   codeSandbox: false,
@@ -55,11 +97,36 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
 export function sanitizePreferences(input: Record<string, unknown>, current: AppPreferences): AppPreferences {
   const next = { ...current };
   const booleanKeys = [
-    "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "inlineVisualizations",
+    "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "exaSearch", "imageTools", "pdfTools", "inlineVisualizations",
     "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked", "liveTranscript",
-    "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory",
+    "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory", "dataTools", "searchApiTools", "voiceTools", "sqlTools",
   ] as const;
   for (const key of booleanKeys) if (typeof input[key] === "boolean") next[key] = input[key];
+  const apiKeyFields = [
+    "exaApiKey", "braveApiKey", "tavilyApiKey", "serperApiKey", "firecrawlApiKey", "serpapiApiKey",
+    "openWeatherApiKey", "giphyApiKey", "unsplashApiKey", "elevenLabsApiKey", "cartesiaApiKey",
+  ] as const;
+  for (const key of apiKeyFields) {
+    const raw = input[key];
+    if (typeof raw === "string" && raw.trim().length <= 128 && !/\s/.test(raw.trim())) next[key] = raw.trim();
+  }
+  for (const key of ["searxngUrl", "firecrawlBaseUrl"] as const) {
+    if (typeof input[key] === "string") {
+      const candidate = (input[key] as string).trim();
+      if (candidate === "") {
+        next[key] = "";
+      } else if (candidate.length <= 300 && !/\s/.test(candidate)) {
+        try {
+          const parsed = new URL(candidate);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") next[key] = parsed.toString().replace(/\/$/, "");
+        } catch { /* keep current */ }
+      }
+    }
+  }
+  if (typeof input.sqlConnectionString === "string") {
+    const candidate = input.sqlConnectionString.trim();
+    if (candidate.length <= 1024 && !/\s/.test(candidate) && /^postgres(?:ql)?:\/\//.test(candidate)) next.sqlConnectionString = candidate;
+  }
   if (["auto", "on_demand", "always"].includes(String(input.toolAccess))) next.toolAccess = input.toolAccess as AppPreferences["toolAccess"];
   if (["rounded", "buttery", "airy", "classy", "grounded"].includes(String(input.voicePreset))) next.voicePreset = input.voicePreset as AppPreferences["voicePreset"];
   if (typeof input.voiceLanguage === "string" && /^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(input.voiceLanguage)) next.voiceLanguage = input.voiceLanguage;
