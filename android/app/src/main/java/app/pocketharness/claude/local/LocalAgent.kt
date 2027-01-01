@@ -1227,8 +1227,8 @@ class LocalAgentEngine(private val store: LocalStore) {
     private fun sniffImageMime(bytes: ByteArray): String? {
         if (bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) return "image/png"
         if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) return "image/jpeg"
-        if (bytes.size >= 12 && bytes.decodeToString(0, 4, Charsets.ISO_8859_1) == "RIFF" && bytes.decodeToString(8, 12, Charsets.ISO_8859_1) == "WEBP") return "image/webp"
-        if (bytes.size >= 6 && bytes.decodeToString(0, 6, Charsets.ISO_8859_1).startsWith("GIF")) return "image/gif"
+        if (bytes.size >= 12 && bytes.copyOfRange(0, 4).toString(Charsets.ISO_8859_1) == "RIFF" && bytes.copyOfRange(8, 12).toString(Charsets.ISO_8859_1) == "WEBP") return "image/webp"
+        if (bytes.size >= 6 && bytes.copyOfRange(0, 6).toString(Charsets.ISO_8859_1).startsWith("GIF")) return "image/gif"
         return null
     }
 
@@ -1350,7 +1350,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         if (kind == "image" && !type.contains("image/") && sniffImageMime(bytes) == null) {
             throw IllegalArgumentException("That URL did not return an image.")
         }
-        if (kind == "pdf" && !type.contains("pdf") && !bytes.decodeToString(0, minOf(5, bytes.size), Charsets.ISO_8859_1).startsWith("%PDF-")) {
+        if (kind == "pdf" && !type.contains("pdf") && !bytes.copyOfRange(0, minOf(5, bytes.size)).toString(Charsets.ISO_8859_1).startsWith("%PDF-")) {
             throw IllegalArgumentException("That URL did not return a PDF.")
         }
         return bytes
@@ -1415,7 +1415,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             try {
                 val url = "$endpoint?q=${java.net.URLEncoder.encode(query, "UTF-8")}"
                 val (bytes, _, _) = httpGetFollowingRedirects(url, "text/html", 2_000_000)
-                val text = bytes.decodeToString(Charsets.UTF_8)
+                val text = bytes.toString(Charsets.UTF_8)
                 val results = if (label.startsWith("html")) parseDuckHtmlResults(text) else parseDuckLiteResults(text)
                 if (results.isNotEmpty()) {
                     val body = results.mapIndexed { index, result -> "${index + 1}. ${result.first}\n${result.second}\n${result.third.ifEmpty { "No snippet returned." }}" }.joinToString("\n\n")
@@ -1483,7 +1483,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         if (name == "web_fetch" || name == "web_scrape") {
             val url = input.strOrNull("url") ?: throw IllegalArgumentException("$name requires a URL.")
             val (bytes, contentType, finalUrl) = httpGetFollowingRedirects(url, "text/html,text/plain,application/json", 3_000_000)
-            val text = bytes.decodeToString(Charsets.UTF_8)
+            val text = bytes.toString(Charsets.UTF_8)
             val type = contentType.lowercase()
             if (!type.contains("html")) {
                 return "URL: $finalUrl\nContent-Type: $contentType\n\n${text.take(60_000)}${if (text.length > 60_000) "\n… content truncated …" else ""}"
@@ -1686,10 +1686,10 @@ class LocalAgentEngine(private val store: LocalStore) {
             bytes[i] = padded.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: 0
         }
         if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-            val decoded = bytes.decodeToString(Charsets.UTF_16BE)
+            val decoded = bytes.toString(Charsets.UTF_16BE)
             return if (decoded.isNotEmpty() && decoded[0].code == 0xFEFF) decoded.substring(1) else decoded
         }
-        return bytes.decodeToString(Charsets.ISO_8859_1)
+        return bytes.toString(Charsets.ISO_8859_1)
     }
 
     private fun extractTextOperators(content: String): String {
@@ -1767,13 +1767,13 @@ class LocalAgentEngine(private val store: LocalStore) {
     }
 
     private fun extractPdfTextContent(bytes: ByteArray): Pair<Int, String> {
-        val latin = bytes.decodeToString(Charsets.ISO_8859_1)
+        val latin = bytes.toString(Charsets.ISO_8859_1)
         val pageCount = Regex("/Type\\s*/Page(?![A-Za-z])").findAll(latin).count().coerceAtLeast(1)
         val texts = mutableListOf<String>()
         for (match in Regex("stream\\r?\\n(.*?)\\r?\\nendstream", RegexOption.DOT_MATCHES_ALL).findAll(latin)) {
             val raw = match.groupValues[1].toByteArray(Charsets.ISO_8859_1)
             val decoded = tryInflatePdfStream(raw) ?: raw
-            val content = decoded.decodeToString(Charsets.ISO_8859_1)
+            val content = decoded.toString(Charsets.ISO_8859_1)
             val text = extractTextOperators(content)
             if (text.isNotBlank()) texts.add(text)
         }
