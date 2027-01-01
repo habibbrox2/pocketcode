@@ -27,7 +27,7 @@ public class AppLockPlugin extends Plugin {
 
     @PluginMethod
     public void authenticate(PluginCall call) {
-        android.app.Activity activity = getActivity();
+        androidx.fragment.app.FragmentActivity activity = getActivity();
         if (activity == null) {
             call.reject("Pocket Code is not in the foreground.");
             return;
