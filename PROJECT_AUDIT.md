@@ -244,6 +244,6 @@ All items in §8 were implemented on branch `arena/a9a9fb77-pocketcode`:
 - **Hygiene (§6):** tracked junk untracked and ignored, `drizzle.config.ts` is env-based, `.env.example` added, `metadataBase` set, package renamed to `pocketcode`, docs synced.
 - **Android parity:** `POST /agent/stop`, `POST /agent/retry`, `GET /connectors/catalog`, `POST /connectors/oauth` (discovery + PKCE + code exchange), real connector discovery in `POST /connectors/test`, real `POST /memories/generate`, reasoning-mode parameters with provider fallbacks, image attachments, connector tools in the agent loop, `AppLockPlugin` null-activity guard, and IO-dispatcher backup recovery at startup.
 
-Verified locally: `tsc --noEmit`, `eslint .`, Vitest (206 passing), `next build`, and `build:static` all pass. Kotlin could not be compiled in the audit sandbox (no JDK/Android SDK), so Android changes are pattern-matched against existing code and must be confirmed by the Android CI build.
+Verified locally: `tsc --noEmit`, `eslint .`, Vitest (206 passing), `next build`, and `build:static` all pass. The Android changes were additionally verified by dispatching the `build-apk.yml` workflow on this branch: Kotlin and Java compile cleanly and the debug APK builds successfully (run `53182114827`).
 
 Residual risks: the SSRF policy validates literal hosts and redirect hops but does not defend against DNS rebinding; production deployments should still run behind a trusted network boundary or set `API_AUTH_TOKEN`.
