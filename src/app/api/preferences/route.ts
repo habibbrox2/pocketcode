@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAppPreferences, updateAppPreferences } from "@/lib/preferences-store";
-import { apiError } from "@/lib/http";
+import { apiError, readJsonBody } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +11,7 @@ export async function GET() {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const body = await request.json() as Record<string, unknown>;
+    const body = await readJsonBody(request, 64000) as Record<string, unknown>;
     return NextResponse.json({ preferences: await updateAppPreferences(body) });
   } catch (error) { return apiError(error); }
 }

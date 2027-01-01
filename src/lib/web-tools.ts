@@ -1,4 +1,7 @@
 import type { ProviderTool } from "./provider";
+import { assertFetchableUrl, fetchOutboundDetailed, signalWithTimeout } from "./url-security";
+
+export { assertFetchableUrl };
 
 export const WEB_TOOLS: ProviderTool[] = [
   {
@@ -34,60 +37,6 @@ export class RemoteStatusError extends Error {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Hosts that can only resolve inside a private network or onto the host itself. */
-const BLOCKED_HOST_SUFFIXES = ["localhost", "local", "internal", "intranet", "lan", "corp", "home.arpa", "private", "test"];
-
-function isPrivateIPv4(host: string) {
-  const parts = host.split(".");
-  if (parts.length !== 4) return false;
-  const [a, b] = parts.map(Number);
-  if (![a, b, Number(parts[2]), Number(parts[3])].every((part) => Number.isInteger(part) && part >= 0 && part <= 255)) return false;
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    a >= 224
-  );
-}
-
-function isBlockedHostname(rawHostname: string): boolean {
-  const hostname = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (!hostname) return true;
-  if (hostname === "::" || hostname === "::1") return true;
-  if (hostname.startsWith("::ffff:")) return isPrivateIPv4(hostname.slice("::ffff:".length)) || isBlockedHostname(hostname.slice("::ffff:".length));
-  if (hostname.includes(":")) {
-    // IPv6 literal: unique-local (fc00::/7) and link-local (fe80::/10) ranges.
-    return /^f[cd][0-9a-f]{2}:/.test(hostname) || /^fe[89ab][0-9a-f]:/.test(hostname);
-  }
-  if (isPrivateIPv4(hostname)) return true;
-  if (BLOCKED_HOST_SUFFIXES.some((suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`))) return true;
-  // A single-label host can only be resolved by a local search domain.
-  return !hostname.includes(".");
-}
-
-/**
- * Reject URLs that are not plain, public HTTP(S) targets.
- * Applied to the requested URL and to every redirect hop.
- */
-export function assertFetchableUrl(value: string | URL): URL {
-  let url: URL;
-  try {
-    url = value instanceof URL ? new URL(value.toString()) : new URL(value);
-  } catch {
-    throw new Error("Only absolute HTTP(S) URLs are supported.");
-  }
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error("Only credential-free HTTP(S) URLs are supported.");
-  if (url.username || url.password) throw new Error("Only credential-free HTTP(S) URLs are supported.");
-  if (isBlockedHostname(url.hostname)) {
-    throw new Error("Private, loopback, and link-local hosts are not reachable from the web tools.");
-  }
-  return url;
-}
-
 function decode(value: string) {
   const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " };
   // Strip real markup first so entity-escaped text such as &lt;here&gt; survives as text.
@@ -110,29 +59,24 @@ function decode(value: string) {
 }
 
 /** Follow redirects manually so every hop can be validated against private hosts. */
-async function fetchRemote(input: URL | string) {
-  let url = assertFetchableUrl(input);
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    const response = await fetch(url, {
+async function fetchRemote(input: URL | string, callerSignal?: AbortSignal) {
+  const url = assertFetchableUrl(input);
+  const { signal, cleanup } = signalWithTimeout(callerSignal, REQUEST_TIMEOUT_MS);
+  try {
+    const { response, finalUrl } = await fetchOutboundDetailed(url, {
       headers: { "user-agent": "PocketHarness/1.0 (user-enabled research tool)", accept: "text/html,text/plain,application/json" },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      redirect: "manual",
+      signal,
       cache: "no-store",
-    });
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get("location");
-      if (!location) throw new Error(`Remote server redirected (${response.status}) without a location header.`);
-      url = assertFetchableUrl(new URL(location, url));
-      continue;
-    }
+    }, { maxRedirects: MAX_REDIRECTS });
     if (!response.ok) throw new RemoteStatusError(response.status, response.statusText);
     return {
       text: await response.text(),
       contentType: response.headers.get("content-type") ?? "",
-      finalUrl: url.toString(),
+      finalUrl,
     };
+  } finally {
+    cleanup();
   }
-  throw new Error(`Too many redirects (limit ${MAX_REDIRECTS}).`);
 }
 
 type SearchResult = { title: string; url: string; snippet: string };
@@ -188,19 +132,21 @@ function isTransient(error: unknown) {
   return status === 403 || status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
-async function searchDuckDuckGo(query: string) {
+async function searchDuckDuckGo(query: string, signal?: AbortSignal) {
   const failures: string[] = [];
   for (const endpoint of SEARCH_ENDPOINTS) {
     for (let attempt = 1; attempt <= SEARCH_ATTEMPTS; attempt += 1) {
+      if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Cancelled");
       const url = new URL(endpoint.url);
       url.searchParams.set("q", query);
       try {
-        const { text } = await fetchRemote(url);
+        const { text } = await fetchRemote(url, signal);
         const results = endpoint.parse(text);
         if (results.length) return { results, source: endpoint.label };
         failures.push(`${endpoint.label}: markup returned no parseable results`);
         break; // A different attempt will not repair changed markup.
       } catch (error) {
+        if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Cancelled");
         failures.push(`${endpoint.label}: ${error instanceof Error ? error.message : "request failed"}`);
         if (!isTransient(error) || attempt === SEARCH_ATTEMPTS) break;
         await sleep(SEARCH_RETRY_DELAY_MS);
@@ -213,11 +159,11 @@ async function searchDuckDuckGo(query: string) {
   );
 }
 
-export async function executeWebTool(name: string, input: Record<string, unknown>) {
+export async function executeWebTool(name: string, input: Record<string, unknown>, signal?: AbortSignal) {
   if (name === "web_search") {
     const query = typeof input.query === "string" ? input.query.trim() : "";
     if (!query) throw new Error("web_search requires a non-empty query.");
-    const { results, source } = await searchDuckDuckGo(query);
+    const { results, source } = await searchDuckDuckGo(query, signal);
     const body = results
       .map((result, index) => `${index + 1}. ${result.title}\n${result.url}\n${result.snippet || "No snippet returned."}`)
       .join("\n\n");
@@ -227,7 +173,7 @@ export async function executeWebTool(name: string, input: Record<string, unknown
     if (typeof input.url !== "string") throw new Error("web_fetch requires a URL.");
     let page: Awaited<ReturnType<typeof fetchRemote>>;
     try {
-      page = await fetchRemote(input.url);
+      page = await fetchRemote(input.url, signal);
     } catch (error) {
       if (error instanceof RemoteStatusError) {
         throw new Error(

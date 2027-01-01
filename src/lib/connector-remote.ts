@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { CONNECTOR_CATALOG, type DirectoryConnector } from "./connector-catalog";
+import { assertOutboundUrl, fetchOutbound, privateOutboundAllowed } from "./url-security";
 
 /**
  * Remote connector discovery + universal MCP OAuth.
@@ -36,9 +37,31 @@ function titleFromRegistryName(name: string): string {
 }
 
 async function fetchJson(url: string, init?: RequestInit): Promise<Record<string, unknown>> {
-  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(12_000), headers: { accept: "application/json", ...(init?.headers ?? {}) } });
+  const validated = assertOutboundUrl(url, {
+    allowPrivate: privateOutboundAllowed("connector"),
+    label: "OAuth endpoint",
+  });
+  const response = await fetchOutbound(validated, {
+    ...init,
+    signal: AbortSignal.timeout(12_000),
+    headers: { accept: "application/json", ...(init?.headers ?? {}) },
+  }, {
+    allowPrivate: privateOutboundAllowed("connector"),
+    label: "OAuth endpoint",
+  });
   if (!response.ok) throw new Error(`Request to ${url} failed with ${response.status}.`);
+  const declared = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > 1_000_000) {
+    throw new Error(`Request to ${url} returned an oversized response.`);
+  }
   return (await response.json()) as Record<string, unknown>;
+}
+
+function validatedOAuthEndpoint(value: string): string {
+  return assertOutboundUrl(value, {
+    allowPrivate: privateOutboundAllowed("connector"),
+    label: "OAuth endpoint",
+  }).toString();
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -110,7 +133,7 @@ export async function getConnectorDirectory(forceRefresh = false): Promise<{ con
       docs: entry.docs,
       interactive: entry.interactive,
       oauthSupported: entry.oauthSupported,
-      url: ("mcpUrl" in entry ? entry.mcpUrl : undefined) ?? matched?.url,
+      url: ("url" in entry ? entry.url : undefined) ?? matched?.url,
       source: "official" as const,
     };
   });
@@ -133,7 +156,10 @@ type DiscoveredAuth = {
 };
 
 async function discoverAuthorizationServer(endpoint: string): Promise<DiscoveredAuth> {
-  const origin = new URL(endpoint).origin;
+  const origin = assertOutboundUrl(endpoint, {
+    allowPrivate: privateOutboundAllowed("connector"),
+    label: "MCP endpoint",
+  }).origin;
   // 1) MCP protected-resource metadata names the authorization server.
   let issuer: string | undefined;
   let scopesSupported: string[] | undefined;
@@ -152,11 +178,12 @@ async function discoverAuthorizationServer(endpoint: string): Promise<Discovered
       const authorizationEndpoint = asString(meta.authorization_endpoint);
       const tokenEndpoint = asString(meta.token_endpoint);
       if (!authorizationEndpoint || !tokenEndpoint) continue;
+      const registrationEndpoint = asString(meta.registration_endpoint);
       return {
         issuer,
-        authorizationEndpoint,
-        tokenEndpoint,
-        registrationEndpoint: asString(meta.registration_endpoint),
+        authorizationEndpoint: validatedOAuthEndpoint(authorizationEndpoint),
+        tokenEndpoint: validatedOAuthEndpoint(tokenEndpoint),
+        registrationEndpoint: registrationEndpoint ? validatedOAuthEndpoint(registrationEndpoint) : undefined,
         scopesSupported: scopesSupported ?? (Array.isArray(meta.scopes_supported) ? meta.scopes_supported.filter((s): s is string => typeof s === "string") : undefined),
       };
     } catch { /* try next candidate */ }
@@ -166,7 +193,7 @@ async function discoverAuthorizationServer(endpoint: string): Promise<Discovered
 
 async function registerClient(auth: DiscoveredAuth, redirectUri: string): Promise<string> {
   if (!auth.registrationEndpoint) throw new Error("This authorization server requires a pre-registered OAuth client. Connect with a bearer token instead (custom connector).");
-  const response = await fetch(auth.registrationEndpoint, {
+  const response = await fetchOutbound(auth.registrationEndpoint, {
     method: "POST",
     signal: AbortSignal.timeout(12_000),
     headers: { "content-type": "application/json", accept: "application/json" },
@@ -177,6 +204,9 @@ async function registerClient(auth: DiscoveredAuth, redirectUri: string): Promis
       response_types: ["code"],
       token_endpoint_auth_method: "none",
     }),
+  }, {
+    allowPrivate: privateOutboundAllowed("connector"),
+    label: "OAuth endpoint",
   });
   if (!response.ok) throw new Error(`OAuth client registration failed with ${response.status}.`);
   const body = asRecord(await response.json());
@@ -192,8 +222,12 @@ export function pkcePair(): { verifier: string; challenge: string } {
 }
 
 export async function startOAuth(input: { endpoint: string; redirectUri?: string; clientId?: string }) {
-  const endpoint = new URL(input.endpoint).toString();
+  const endpoint = validatedOAuthEndpoint(input.endpoint);
   const redirectUri = input.redirectUri?.trim() || DEFAULT_OAUTH_REDIRECT_URI;
+  const redirect = new URL(redirectUri);
+  if (!["http:", "https:"].includes(redirect.protocol)) {
+    throw new Error("OAuth redirect URI must use HTTP or HTTPS.");
+  }
   const auth = await discoverAuthorizationServer(endpoint);
   const clientId = input.clientId?.trim() || await registerClient(auth, redirectUri);
   const { verifier, challenge } = pkcePair();
@@ -217,11 +251,14 @@ export async function exchangeOAuthCode(input: { code: string; codeVerifier: str
     client_id: input.clientId,
     redirect_uri: input.redirectUri?.trim() || DEFAULT_OAUTH_REDIRECT_URI,
   });
-  const response = await fetch(input.tokenEndpoint, {
+  const response = await fetchOutbound(validatedOAuthEndpoint(input.tokenEndpoint), {
     method: "POST",
     signal: AbortSignal.timeout(15_000),
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
     body,
+  }, {
+    allowPrivate: privateOutboundAllowed("connector"),
+    label: "OAuth endpoint",
   });
   const data = asRecord(await response.json().catch(() => ({})));
   const accessToken = asString(data.access_token);

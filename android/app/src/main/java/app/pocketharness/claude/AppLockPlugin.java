@@ -27,8 +27,13 @@ public class AppLockPlugin extends Plugin {
 
     @PluginMethod
     public void authenticate(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
-            BiometricPrompt prompt = new BiometricPrompt(getActivity(), ContextCompat.getMainExecutor(getContext()),
+        android.app.Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Pocket Code is not in the foreground.");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            BiometricPrompt prompt = new BiometricPrompt(activity, ContextCompat.getMainExecutor(getContext()),
                     new BiometricPrompt.AuthenticationCallback() {
                         @Override
                         public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {

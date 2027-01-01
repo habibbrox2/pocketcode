@@ -3,14 +3,14 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { projectFiles, projects } from "@/db/schema";
 import { createSession } from "@/lib/agent";
-import { apiError, requiredString } from "@/lib/http";
+import { apiError, requiredString, readJsonBody } from "@/lib/http";
 import { getBootstrap } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json() as { name?: string; description?: string; providerId?: string };
+    const body = await readJsonBody(request, 64000) as { name?: string; description?: string; providerId?: string };
     const name = requiredString(body.name, "Project name", 80);
     const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "project";
     const slug = `${baseSlug}-${Date.now().toString(36).slice(-5)}`;
@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const body = await request.json() as { id?: string; isPinned?: boolean; name?: string; description?: string };
+    const body = await readJsonBody(request, 64000) as { id?: string; isPinned?: boolean; name?: string; description?: string };
     const id = requiredString(body.id, "Project ID", 80);
     const values: Partial<typeof projects.$inferInsert> = { updatedAt: new Date() };
     if (typeof body.isPinned === "boolean") values.isPinned = body.isPinned;

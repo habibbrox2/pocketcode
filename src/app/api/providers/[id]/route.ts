@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { asc, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { providers } from "@/db/schema";
-import { apiError, requiredString } from "@/lib/http";
+import { apiError, requiredString, readJsonBody } from "@/lib/http";
 import { validateBaseUrl } from "@/lib/provider";
 import { providerDTO } from "@/lib/records";
 import { encryptSecret, secretHint } from "@/lib/secrets";
@@ -17,7 +17,7 @@ export async function PATCH(request: NextRequest, context: Context) {
     const { id } = await context.params;
     const [current] = await db.select().from(providers).where(eq(providers.id, id)).limit(1);
     if (!current) throw new Error("Provider not found.");
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = (await readJsonBody(request, 64000)) as Record<string, unknown>;
     const values: Partial<typeof providers.$inferInsert> = { updatedAt: new Date() };
     if (typeof body.name === "string") values.name = requiredString(body.name, "Provider name", 80);
     if (typeof body.baseUrl === "string") values.baseUrl = validateBaseUrl(requiredString(body.baseUrl, "Base URL", 500));

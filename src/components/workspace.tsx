@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import {
@@ -27,8 +27,8 @@ import {
   X,
 } from "lucide-react";
 import type { AttachmentDTO, BootstrapDTO, FileDTO, MessageDTO, ProviderDTO } from "@/lib/types";
-import { apiFetch, getApiBase, isEmbeddedLocalOrigin, isLoopbackApiBase, parseApiResponse, setApiBase } from "@/lib/api-client";
-import { readServerUrl, readWorkspacePreferences, writeWorkspacePreferences } from "@/lib/client-preferences";
+import { apiFetch, getApiBase, isEmbeddedLocalOrigin, isLoopbackApiBase, parseApiResponse, setApiBase, setApiToken } from "@/lib/api-client";
+import { readServerToken, readServerUrl, readWorkspacePreferences, writeWorkspacePreferences } from "@/lib/client-preferences";
 import { ChatView } from "./chat-view";
 import { FilesView } from "./files-view";
 import { nativeImpact } from "./native-runtime";
@@ -72,7 +72,7 @@ export function Workspace() {
   const [firstProjectName, setFirstProjectName] = useState("");
   const [firstProjectDescription, setFirstProjectDescription] = useState("");
   const [creatingFirstProject, setCreatingFirstProject] = useState(false);
-  const appliedStartup = useRef(false);
+  const optimisticCounter = useRef(0);
   const session = data?.activeSession ?? null;
   const project = data?.projects.find((item) => item.id === session?.projectId) ?? data?.projects[0];
   const provider = data?.providers.find((item) => item.id === session?.providerId);
@@ -88,13 +88,13 @@ export function Workspace() {
     toastTimer.current = setTimeout(() => setToast(null), error ? 7000 : 3500);
   };
 
-  const applyWorkspace = (workspace: BootstrapDTO) => {
+  const applyWorkspace = useCallback((workspace: BootstrapDTO) => {
     setData(workspace);
     const activeProject = workspace.projects.find((item) => item.id === workspace.activeSession?.projectId) ?? workspace.projects[0];
     setSelectedPath((current) => activeProject?.files.some((file) => file.path === current) ? current : activeProject?.files[0]?.path ?? null);
-  };
+  }, []);
 
-  const load = async (sessionId?: string, quiet = false): Promise<boolean> => {
+  const load = useCallback(async (sessionId?: string, quiet = false): Promise<boolean> => {
     if (!quiet) setInitialLoading(true);
     try {
       const workspace = await requestJSON(`/api/bootstrap${sessionId ? `?sessionId=${sessionId}` : ""}`) as BootstrapDTO;
@@ -107,17 +107,22 @@ export function Workspace() {
     } finally {
       if (!quiet) setInitialLoading(false);
     }
-  };
+  }, [applyWorkspace]);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([readWorkspacePreferences(), readServerUrl(), loadChatSelection()]).then(([preferences, storedServer, loadedSelection]) => {
+    Promise.all([readWorkspacePreferences(), readServerUrl(), loadChatSelection(), readServerToken()]).then(([preferences, storedServer, loadedSelection, storedToken]) => {
       if (cancelled) return;
       setChatSelection(loadedSelection);
       setChatSelectionLoaded(true);
       const embeddedLocal = isEmbeddedLocalOrigin();
-      if (embeddedLocal) setApiBase("");
-      else if (storedServer) setApiBase(storedServer);
+      if (embeddedLocal) {
+        setApiBase("");
+        setApiToken("");
+      } else {
+        if (storedServer) setApiBase(storedServer);
+        if (storedToken) setApiToken(storedToken);
+      }
       if (preferences.selectedPath) setSelectedPath(preferences.selectedPath);
       const nativePlatform = Capacitor.isNativePlatform();
       if (!embeddedLocal && nativePlatform && getApiBase() && !getApiBase().startsWith("https://") && !isLoopbackApiBase(getApiBase())) setApiBase("");
@@ -129,15 +134,21 @@ export function Workspace() {
       load(preferences.sessionId);
     });
     return () => { cancelled = true; };
-  }, []);
-  useEffect(() => {
-    if (!data || initialLoading || appliedStartup.current) return;
-    appliedStartup.current = true;
+  }, [load]);
+
+  // One-time startup reactions (render-phase adjustments per React docs
+  // instead of effects): engage the app lock once workspace data is ready,
+  // and honor the ?setup=1 deep link by opening the provider modal.
+  const [startupApplied, setStartupApplied] = useState(false);
+  if (!startupApplied && data && !initialLoading) {
+    setStartupApplied(true);
     if (Capacitor.isNativePlatform() && data.preferences.appLock) setLocked(true);
-  }, [data, initialLoading]);
-  useEffect(() => {
-    if (data && new URLSearchParams(window.location.search).get("setup") === "1") setProviderOpen(true);
-  }, [data?.providers.length]);
+  }
+  const [setupParamHandled, setSetupParamHandled] = useState(false);
+  if (!setupParamHandled && data && typeof window !== "undefined") {
+    setSetupParamHandled(true);
+    if (new URLSearchParams(window.location.search).get("setup") === "1") setProviderOpen(true);
+  }
   useEffect(() => {
     if (!session?.id || initialLoading) return;
     writeWorkspacePreferences({ sessionId: session.id, selectedPath: selectedPath ?? undefined });
@@ -154,7 +165,7 @@ export function Workspace() {
       }
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [busy, session?.id, session?.status]);
+  }, [busy, session?.id, session?.status, applyWorkspace]);
 
   const changeTab = (next: Tab) => { if (data?.preferences.haptics) nativeImpact(); setTab(next); };
 
@@ -163,7 +174,7 @@ export function Workspace() {
     setBusy(true);
     if (data?.preferences.haptics) nativeImpact("medium");
     const optimistic: MessageDTO = {
-      id: `local-${Date.now()}`, sessionId: session.id, runId: null, role: "user", content: prompt,
+      id: `local-${(optimisticCounter.current += 1)}`, sessionId: session.id, runId: null, role: "user", content: prompt,
       toolName: null, providerCallId: null, toolInput: null, toolOutput: null, attachments, status: "sending", sequence: 999999, createdAt: new Date().toISOString(),
     };
     setData((current) => current?.activeSession ? { ...current, activeSession: { ...current.activeSession, status: "running", messages: [...(current.activeSession.messages ?? []), optimistic] } } : current);
@@ -221,11 +232,11 @@ export function Workspace() {
 
   const openAddProvider = () => { setEditingProvider(null); setProviderOpen(true); };
   const openCurrentProvider = () => { setEditingProvider(provider ?? null); setProviderOpen(true); };
-  const closeProvider = () => {
+  const closeProvider = useCallback(() => {
     setProviderOpen(false);
     setEditingProvider(null);
     if (session?.id) load(session.id, true);
-  };
+  }, [session, load]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -323,7 +334,13 @@ export function Workspace() {
     void saveChatSelection(chatSelection);
   }, [chatSelection, chatSelectionLoaded]);
 
-  useEffect(() => {
+  // Mirror server-owned selection fields (provider/model/context/session)
+  // whenever they change — render-phase adjustment per React docs. Local
+  // mode persists untouched; see updateChatSelection below.
+  const chatMirrorKey = `${provider?.id ?? ""}|${provider?.model ?? ""}|${project?.id ?? ""}|${session?.id ?? ""}`;
+  const [appliedChatMirrorKey, setAppliedChatMirrorKey] = useState(chatMirrorKey);
+  if (chatMirrorKey !== appliedChatMirrorKey) {
+    setAppliedChatMirrorKey(chatMirrorKey);
     setChatSelection((current) => {
       const next: ChatSelection = {
         ...current,
@@ -334,8 +351,7 @@ export function Workspace() {
       };
       return JSON.stringify(next) === JSON.stringify(current) ? current : next;
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider?.id, provider?.model, project?.id, session?.id]);
+  }
 
   const updateChatSelection = (partial: Partial<ChatSelection>) => {
     setChatSelection((current) => ({ ...current, ...partial }));
@@ -482,10 +498,10 @@ export function Workspace() {
             {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />}
             {tab === "files" && <FilesView project={project} selectedPath={selectedPath} onSelect={setSelectedPath} onFileSaved={fileSaved} onWorkspace={applyWorkspace} />}
             {tab === "runs" && <RunsView session={session} />}
-            {tab === "settings" && <div className="mobile-settings-view"><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} /></div>}
+            {tab === "settings" && <div className="mobile-settings-view"><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} onOpenConnectors={() => openScreen("connectors", true)} /></div>}
           </div>
         </main>
-        <aside className="workspace-right"><button className="app-screens-link" onClick={() => openScreen("more", true)}><Menu size={14} /> All app screens <ChevronRight size={13} /></button><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} /></aside>
+        <aside className="workspace-right"><button className="app-screens-link" onClick={() => openScreen("more", true)}><Menu size={14} /> All app screens <ChevronRight size={13} /></button><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} onOpenConnectors={() => openScreen("connectors", true)} /></aside>
       </div>
       {!locked && !providerOpen && <BackupSetupPrompt notify={notify} shouldOffer={Boolean(data.projects.length || data.providers.length)} />}
       <nav className="mobile-bottom-nav">{(["chat", "projects", "files", "runs", "more"] as const).map((item) => <button key={item} className={(item === tab || (item === "projects" && activeScreen === "projects") || (item === "more" && activeScreen && activeScreen !== "projects")) ? "active" : ""} onClick={() => item === "projects" || item === "more" ? openScreen(item, true) : changeTab(item)}>{item === "chat" ? <MessageSquare size={19} /> : item === "projects" ? <FolderGit2 size={19} /> : item === "files" ? <Files size={19} /> : item === "runs" ? <Activity size={19} /> : <Menu size={19} />}<span>{item === "files" ? "Code" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i /> : null}</button>)}</nav>

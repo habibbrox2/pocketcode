@@ -63,3 +63,12 @@ drizzle/
 
 # Health check
 .hc
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# Embedded auxiliary checkout (not part of this repo)
+reverse-api-engineer/
+
+# One-off audit/PR artifacts (superseded by PROJECT_AUDIT.md)
+pr29*.json
+impeccable-*.md

@@ -1,23 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { connectors } from "@/db/schema";
-import { connectorDTO } from "@/lib/connectors";
+import { connectorDTO, validateConnectorUrl } from "@/lib/connectors";
 import { exchangeOAuthCode, startOAuth } from "@/lib/connector-remote";
-import { apiError, requiredString } from "@/lib/http";
+import { apiError, requiredString, readJsonBody } from "@/lib/http";
 import { encryptSecret, secretHint } from "@/lib/secrets";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 function endpointUrl(value: unknown, label = "MCP endpoint"): string {
-  const url = new URL(requiredString(value as string, label, 500));
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error("Endpoint must use HTTP or HTTPS.");
-  return url.toString();
+  return validateConnectorUrl(requiredString(value as string, label, 500), label);
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = (await readJsonBody(request, 64000)) as Record<string, unknown>;
     const action = requiredString(body.action, "OAuth action", 20);
     if (action === "start") {
       const clientId = typeof body.clientId === "string" && body.clientId.trim() ? body.clientId.trim() : undefined;

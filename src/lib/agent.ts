@@ -7,6 +7,12 @@ import { decryptSecret } from "./secrets";
 import { connectorProviderTools, connectorToolInfo, executeConnectorTool } from "./connectors";
 import { executeWebTool, WEB_TOOLS } from "./web-tools";
 import { getAppPreferences } from "./preferences-store";
+import {
+  clearRunCancellation,
+  isRunCancellationRequested,
+  registerRunController,
+  unregisterRunController,
+} from "./run-cancellation";
 import { trimHistoricalImages } from "./chat-context";
 import { memories } from "@/db/schema";
 import {
@@ -125,7 +131,33 @@ async function failRun(runId: string, sessionId: string, error: string) {
   return { runId, status: "failed" as const };
 }
 
+async function cancelRun(runId: string, sessionId: string, startedAt: Date) {
+  const [run] = await db.select().from(runs).where(eq(runs.id, runId)).limit(1);
+  const sandboxId = parseState(run?.state ?? null).sandboxId;
+  if (sandboxId) await releaseSandbox(sandboxId);
+  await db
+    .update(runs)
+    .set({
+      status: "cancelled",
+      error: "Stopped by user.",
+      durationMs: Date.now() - startedAt.getTime(),
+      completedAt: new Date(),
+    })
+    .where(eq(runs.id, runId));
+  await db.update(sessions).set({ status: "idle", updatedAt: new Date() }).where(eq(sessions.id, sessionId));
+  return { runId, status: "cancelled" as const };
+}
+
 export async function driveRun(runId: string): Promise<{ runId: string; status: string }> {
+  const controller = registerRunController(runId);
+  try {
+    return await driveRunLoop(runId, controller.signal);
+  } finally {
+    unregisterRunController(runId);
+  }
+}
+
+async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId: string; status: string }> {
   const [run] = await db.select().from(runs).where(eq(runs.id, runId)).limit(1);
   if (!run) throw new Error("Run not found.");
   const [session] = await db.select().from(sessions).where(eq(sessions.id, run.sessionId)).limit(1);
@@ -149,11 +181,26 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
   const fileTools = HARNESS_TOOLS.filter((tool) => preferences.fileTools || !MUTATING_TOOLS.has(tool.name));
   const availableTools = [...fileTools, ...(codeSandboxEnabled ? [codeSandboxTool()] : []), ...webTools, ...remoteTools];
   const state = parseState(run.state);
+  if (state.pendingResults.length) {
+    appendToolResults(provider.protocol, state.messages, state.pendingResults);
+    state.pendingResults = [];
+  }
   let steps = run.steps;
   let inputTokens = run.inputTokens;
   let outputTokens = run.outputTokens;
 
+  const cancellationRequested = () => isRunCancellationRequested(runId, signal);
+  const persistState = () =>
+    db.update(runs).set({ state: stateJSON(state), steps, inputTokens, outputTokens }).where(eq(runs.id, runId));
+  const stopIfCancelled = async (): Promise<{ runId: string; status: string } | null> => {
+    if (!cancellationRequested()) return null;
+    await persistState();
+    return cancelRun(runId, session.id, run.startedAt);
+  };
+
   while (steps < session.maxSteps) {
+    const stoppedAtLoopTop = await stopIfCancelled();
+    if (stoppedAtLoopTop) return stoppedAtLoopTop;
     let reply;
     try {
       reply = await callProvider(connection, {
@@ -165,9 +212,11 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
         maxTokens: state.mode === "reasoning"
           ? Math.min(64_000, Math.max(connection.maxTokens * 2, 8192))
           : connection.maxTokens,
+        signal,
       });
     } catch (error) {
       await db.update(runs).set({ state: stateJSON(state) }).where(eq(runs.id, runId));
+      if (cancellationRequested()) return cancelRun(runId, session.id, run.startedAt);
       return failRun(runId, session.id, safeError(error, connection.apiKey));
     }
 
@@ -193,6 +242,8 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
       .where(eq(runs.id, runId));
 
     if (!reply.calls.length) {
+      const stoppedBeforeComplete = await stopIfCancelled();
+      if (stoppedBeforeComplete) return stoppedBeforeComplete;
       if (state.sandboxId) {
         const sandboxId = state.sandboxId;
         delete state.sandboxId;
@@ -213,7 +264,13 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
 
     const turnResults: TurnResult[] = [];
     let pendingCount = 0;
-    for (const call of reply.calls) {
+    for (const [callIndex, call] of reply.calls.entries()) {
+      if (callIndex > 0 && cancellationRequested()) {
+        for (const remaining of reply.calls.slice(callIndex)) {
+          turnResults.push({ callId: remaining.id, content: "Cancelled by user before this tool ran.", isError: true });
+        }
+        break;
+      }
       const remoteInfo = call.name.startsWith("mcp_") ? await connectorToolInfo(call.name) : null;
       const remoteNeedsApproval = Boolean(remoteInfo && !remoteInfo.tool.readOnly);
       const isSandboxCall = call.name === CODESANDBOX_TOOL_NAME;
@@ -266,9 +323,9 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
 
       try {
         const result = call.name.startsWith("mcp_")
-          ? await executeConnectorTool(call.name, call.input)
+          ? await executeConnectorTool(call.name, call.input, signal)
           : call.name.startsWith("web_")
-            ? await executeWebTool(call.name, call.input)
+            ? await executeWebTool(call.name, call.input, signal)
             : await executeReadTool(session.projectId, call.name, call.input);
         await db.update(messages).set({ status: "complete", toolOutput: result }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result });
@@ -281,6 +338,8 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
 
     if (pendingCount > 0) {
       state.pendingResults = turnResults;
+      const stoppedBeforeApproval = await stopIfCancelled();
+      if (stoppedBeforeApproval) return stoppedBeforeApproval;
       await db
         .update(runs)
         .set({
@@ -303,6 +362,8 @@ export async function driveRun(runId: string): Promise<{ runId: string; status: 
     await db.update(runs).set({ state: stateJSON(state) }).where(eq(runs.id, runId));
   }
 
+  const stoppedAfterLoop = await stopIfCancelled();
+  if (stoppedAfterLoop) return stoppedAfterLoop;
   await db.update(runs).set({ state: stateJSON(state), steps, inputTokens, outputTokens }).where(eq(runs.id, runId));
   return failRun(
     runId,
@@ -372,9 +433,11 @@ export async function startAgentRun(sessionId: string, prompt: string, attachmen
 export async function resolveRunActions(
   runId: string,
   decisions: Record<string, "approved" | "rejected">,
+  sessionId?: string,
 ) {
   const [run] = await db.select().from(runs).where(eq(runs.id, runId)).limit(1);
   if (!run || run.status !== "awaiting_approval") throw new Error("This run is not waiting for approval.");
+  if (sessionId && run.sessionId !== sessionId) throw new Error("That run does not belong to this session.");
   const [session] = await db.select().from(sessions).where(eq(sessions.id, run.sessionId)).limit(1);
   const [provider] = await db.select().from(providers).where(eq(providers.id, run.providerId)).limit(1);
   if (!session || !provider) throw new Error("The session or provider no longer exists.");
@@ -388,9 +451,30 @@ export async function resolveRunActions(
     if (!decisions[action.id]) throw new Error("Approve or reject every pending mutation before continuing.");
   }
 
+  const controller = registerRunController(runId);
+  const signal = controller.signal;
+  let handedOffToDriveRun = false;
+  try {
   const state = parseState(run.state);
   const results = [...state.pendingResults];
-  for (const action of pending) {
+  for (const [actionIndex, action] of pending.entries()) {
+    if (isRunCancellationRequested(runId, signal)) {
+      for (const rest of pending.slice(actionIndex)) {
+        const note = "Cancelled by user before this action ran.";
+        results.push({ callId: rest.providerCallId, content: note, isError: true });
+        await db
+          .update(toolActions)
+          .set({ status: "rejected", result: note, resolvedAt: new Date() })
+          .where(eq(toolActions.id, rest.id));
+        if (rest.messageId) {
+          await db.update(messages).set({ status: "rejected", toolOutput: note }).where(eq(messages.id, rest.messageId));
+        }
+      }
+      appendToolResults(provider.protocol, state.messages, results);
+      state.pendingResults = [];
+      await db.update(runs).set({ state: stateJSON(state) }).where(eq(runs.id, runId));
+      return cancelRun(runId, session.id, run.startedAt);
+    }
     const decision = decisions[action.id];
     let output = "The user rejected this mutation. No files were changed.";
     let status = "rejected";
@@ -404,7 +488,7 @@ export async function resolveRunActions(
               return result.output;
             })()
           : action.toolName.startsWith("mcp_")
-            ? await executeConnectorTool(action.toolName, action.input)
+            ? await executeConnectorTool(action.toolName, action.input, signal)
             : await commitMutation(session.projectId, action.toolName, action.input);
         status = "applied";
         isError = false;
@@ -433,7 +517,11 @@ export async function resolveRunActions(
     .set({ status: "running", state: stateJSON(state), error: null })
     .where(eq(runs.id, runId));
   await db.update(sessions).set({ status: "running", updatedAt: new Date() }).where(eq(sessions.id, session.id));
-  return driveRun(runId);
+  handedOffToDriveRun = true;
+  return await driveRun(runId);
+  } finally {
+    if (!handedOffToDriveRun) unregisterRunController(runId);
+  }
 }
 
 /**
@@ -458,9 +546,10 @@ export async function retryRun(runId: string, sessionId: string) {
   if (active) throw new Error(`This session already has a ${active.status.replace("_", " ")} run.`);
   const state = parseState(run.state);
   if (!state.messages.length) throw new Error("This run saved no context to retry. Send the task again.");
+  clearRunCancellation(runId);
   await db
     .update(runs)
-    .set({ status: "running", error: null, completedAt: null, durationMs: 0, state: stateJSON(state) })
+    .set({ status: "running", error: null, completedAt: null, durationMs: 0, steps: 0, state: stateJSON(state) })
     .where(eq(runs.id, runId));
   await db.update(sessions).set({ status: "running", updatedAt: new Date() }).where(eq(sessions.id, sessionId));
   return driveRun(runId);

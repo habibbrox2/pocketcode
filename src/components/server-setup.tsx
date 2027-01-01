@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { Cloud, LoaderCircle, Server } from "lucide-react";
-import { getApiBase, isLoopbackApiBase, normalizeApiBase, setApiBase, testServerConnection } from "@/lib/api-client";
-import { writeServerUrl } from "@/lib/client-preferences";
+import { getApiBase, getApiToken, isLoopbackApiBase, normalizeApiBase, setApiBase, setApiToken, testServerConnection } from "@/lib/api-client";
+import { writeServerToken, writeServerUrl } from "@/lib/client-preferences";
 
 export function ServerSetup({
   title,
@@ -21,6 +21,7 @@ export function ServerSetup({
   onConnected: (baseUrl: string) => void;
 }) {
   const [value, setValue] = useState(currentUrl ?? getApiBase());
+  const [token, setToken] = useState(getApiToken());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -34,8 +35,10 @@ export function ServerSetup({
       if (Capacitor.isNativePlatform() && normalized.startsWith("http://") && !isLoopbackApiBase(normalized)) {
         throw new Error("Android builds require HTTPS unless the server runs on local loopback (http://127.0.0.1).");
       }
-      const connected = await testServerConnection(normalized);
+      const connected = await testServerConnection(normalized, token);
       await writeServerUrl(connected);
+      await writeServerToken(token);
+      setApiToken(token);
       setApiBase(connected);
       setBusy(false);
       onConnected(connected);
@@ -63,6 +66,18 @@ export function ServerSetup({
           autoCorrect="off"
           spellCheck={false}
           aria-label="Pocket Code server URL"
+          disabled={busy}
+        />
+        <input
+          value={token}
+          onChange={(event) => setToken(event.target.value)}
+          type="password"
+          placeholder="API token (if the server requires one)"
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          aria-label="Pocket Code API token"
           disabled={busy}
         />
         <button className="button button-primary" type="submit" disabled={busy}>

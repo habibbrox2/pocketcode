@@ -2,6 +2,12 @@ package app.pocketharness.claude.local
 
 import android.content.Context
 import app.pocketharness.claude.backup.BackupRuntime
+import java.net.URI
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.concurrent.TimeUnit
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -19,6 +25,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -29,6 +36,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 object LocalServer {
     const val HOST = "127.0.0.1"
@@ -75,6 +87,7 @@ private suspend fun api(call: ApplicationCall, block: suspend () -> JsonObject) 
 
 private suspend fun ApplicationCall.bodyObject(): JsonObject {
     val text = receiveText()
+    if (text.length > 2_000_000) throw IllegalArgumentException("That request body is too large.")
     return if (text.isBlank()) buildJsonObject { } else parseJsonObject(text)
 }
 
@@ -150,6 +163,313 @@ private fun connectorDto(row: JsonObject): JsonObject = buildJsonObject {
     if (row.arr("tools") != null) put("tools", row.arr("tools")!!) else put("tools", buildJsonArray { })
     putNullable("lastError", row.strOrNull("lastError"))
     putNullable("lastTestedAt", row.strOrNull("lastTestedAt"))
+}
+
+// Curated connector directory, mirroring `src/lib/connector-catalog.ts`.
+// Entries without a remote MCP `url` still render in Browse; connecting one
+// asks for a custom endpoint or OAuth bridge in the UI.
+private val CONNECTOR_CATALOG: List<JsonObject> = listOf(
+    catalogEntry("gmail", "Gmail", "M", "#ea4335", "Communication", "Draft replies, summarize threads, and search your inbox.", "Google OAuth or a trusted MCP bridge", "https://developers.google.com/gmail/api", interactive = false, oauthSupported = true),
+    catalogEntry("calendar", "Google Calendar", "31", "#4285f4", "Productivity", "Review schedules, coordinate meetings, and inspect upcoming events.", "Google OAuth or a trusted MCP bridge", "https://developers.google.com/calendar/api", interactive = false, oauthSupported = true),
+    catalogEntry("drive", "Google Drive", "D", "#f4b400", "Files & storage", "Search and read workspace documents through an authorized MCP service.", "Google OAuth or a trusted MCP bridge", "https://developers.google.com/drive/api", interactive = false, oauthSupported = true),
+    catalogEntry("sheets", "Google Sheets", "S", "#0f9d58", "Data & analysis", "Read, analyze, and update spreadsheet data with explicit tool calls.", "Google OAuth or a trusted MCP bridge", "https://developers.google.com/sheets/api", interactive = false, oauthSupported = true),
+    catalogEntry("notion", "Notion", "N", "#171717", "Productivity", "Search pages and databases, retrieve blocks, and manage workspace content.", "Notion integration token and MCP endpoint", "https://developers.notion.com/docs/mcp", interactive = true, oauthSupported = true, url = "https://mcp.notion.com/mcp"),
+    catalogEntry("slack", "Slack", "#", "#4a154b", "Communication", "Search conversations and work with channels through approved remote tools.", "Slack app credentials and MCP endpoint", "https://api.slack.com/mcp", interactive = true, oauthSupported = true, url = "https://mcp.slack.com/mcp"),
+    catalogEntry("github", "GitHub", "GH", "#24292f", "Developer tools", "Inspect repositories, issues, pull requests, and Actions using GitHub MCP.", "GitHub token or OAuth via the official MCP server", "https://github.com/github/github-mcp-server", interactive = true, oauthSupported = true, url = "https://api.githubcopilot.com/mcp/"),
+    catalogEntry("linear", "Linear", "L", "#5e6ad2", "Developer tools", "Find issues, projects, cycles, and team workflow context.", "Linear OAuth or personal API key", "https://linear.app/docs/mcp", interactive = true, oauthSupported = true, url = "https://mcp.linear.app/mcp"),
+    catalogEntry("sentry", "Sentry", "S", "#362d59", "Developer tools", "Investigate issues, stack traces, releases, and project health.", "Sentry authentication token", "https://docs.sentry.io/product/sentry-mcp/", interactive = true, oauthSupported = true, url = "https://mcp.sentry.dev/mcp"),
+    catalogEntry("figma", "Figma", "F", "#f24e1e", "Design", "Read design context and generate implementation-ready structure.", "Figma access token and supported MCP server", "https://developers.figma.com/docs/figma-mcp-server/", interactive = true, oauthSupported = true, url = "https://mcp.figma.com/mcp"),
+    catalogEntry("canva", "Canva", "C", "#00c4cc", "Design", "Search and export designs through Canva's authorized integration.", "Canva OAuth", "https://www.canva.dev/docs/connect/", interactive = true, oauthSupported = true),
+    catalogEntry("stripe", "Stripe", "S", "#635bff", "Commerce & shopping", "Inspect customers, products, invoices, and payment integration state.", "Restricted Stripe API key", "https://docs.stripe.com/mcp", interactive = true, oauthSupported = true, url = "https://mcp.stripe.com/mcp"),
+    catalogEntry("cloudflare", "Cloudflare", "CF", "#f6821f", "Infrastructure", "Inspect Workers, DNS, observability, and account configuration.", "Cloudflare API token", "https://github.com/cloudflare/mcp-server-cloudflare", interactive = true, oauthSupported = true),
+    catalogEntry("postgres", "PostgreSQL", "PG", "#336791", "Data & analysis", "Inspect schemas and run explicitly approved database tools on a separate MCP server.", "A separately secured PostgreSQL MCP deployment", "https://github.com/modelcontextprotocol/servers", interactive = false, oauthSupported = false),
+)
+
+private fun catalogEntry(
+    id: String,
+    name: String,
+    mark: String,
+    color: String,
+    category: String,
+    description: String,
+    auth: String,
+    docs: String,
+    interactive: Boolean,
+    oauthSupported: Boolean,
+    url: String? = null,
+): JsonObject = buildJsonObject {
+    put("id", id)
+    put("name", name)
+    put("mark", mark)
+    put("color", color)
+    put("category", category)
+    put("description", description)
+    put("auth", auth)
+    put("docs", docs)
+    put("interactive", interactive)
+    put("oauthSupported", oauthSupported)
+    if (url != null) put("url", url)
+    put("source", "official")
+}
+
+private const val DEFAULT_OAUTH_REDIRECT_URI = "http://127.0.0.1:53682/oauth/callback"
+
+private val oauthHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+}
+
+private data class DiscoveredAuth(
+    val issuer: String,
+    val authorizationEndpoint: String,
+    val tokenEndpoint: String,
+    val registrationEndpoint: String?,
+    val scopesSupported: List<String>,
+)
+
+private fun isLoopbackOrEmulatorHost(host: String): Boolean {
+    val lowered = host.lowercase()
+    return lowered == "localhost" || lowered == "127.0.0.1" || lowered == "::1" || lowered == "10.0.2.2"
+}
+
+private fun isPrivateIpv4(host: String): Boolean {
+    val parts = host.split(".")
+    if (parts.size != 4 || parts.any { it.toIntOrNull() == null }) return false
+    val first = parts[0].toInt()
+    val second = parts[1].toInt()
+    return first == 10 ||
+        first == 127 ||
+        first == 0 ||
+        (first == 172 && second in 16..31) ||
+        (first == 192 && second == 168) ||
+        (first == 169 && second == 254)
+}
+
+private fun validateOAuthEndpoint(raw: String, label: String = "MCP endpoint"): String {
+    val value = raw.trim()
+    val uri = try {
+        URI(value)
+    } catch (_: Exception) {
+        throw IllegalArgumentException("$label must be a valid URL.")
+    }
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    val host = uri.host ?: throw IllegalArgumentException("$label must be a valid URL.")
+    if (uri.userInfo != null) throw IllegalArgumentException("$label must not include credentials.")
+    val loopback = isLoopbackOrEmulatorHost(host)
+    if (scheme == "http") {
+        if (!loopback) throw IllegalArgumentException("$label must use HTTPS.")
+    } else if (scheme != "https") {
+        throw IllegalArgumentException("$label must use HTTPS.")
+    }
+    if (!loopback && isPrivateIpv4(host)) {
+        throw IllegalArgumentException("$label points at a private network address, which is not allowed.")
+    }
+    if (host.lowercase().endsWith(".local") || !host.contains(".") && !loopback) {
+        throw IllegalArgumentException("$label must be a public host name.")
+    }
+    return uri.toString()
+}
+
+private fun queryParam(rawUrl: String, name: String): String? {
+    val query = rawUrl.substringAfter("?", "").substringBefore("#")
+    if (query.isEmpty()) return null
+    for (pair in query.split("&")) {
+        val key = pair.substringBefore("=")
+        val value = pair.substringAfter("=", "")
+        if (java.net.URLDecoder.decode(key, "UTF-8") == name) {
+            return java.net.URLDecoder.decode(value, "UTF-8").takeIf { it.isNotEmpty() }
+        }
+    }
+    return null
+}
+
+private fun fetchOAuthJson(url: String): JsonObject {
+    val request = Request.Builder()
+        .url(url)
+        .header("accept", "application/json")
+        .get()
+        .build()
+    val response = oauthHttpClient.newCall(request).execute()
+    response.use { resp ->
+        val text = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) throw IllegalStateException("OAuth discovery request failed with HTTP ${resp.code}.")
+        return parseJsonObject(text.take(200_000))
+    }
+}
+
+private fun postOAuthJson(url: String, body: JsonObject): JsonObject {
+    val request = Request.Builder()
+        .url(url)
+        .header("accept", "application/json")
+        .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .build()
+    val response = oauthHttpClient.newCall(request).execute()
+    response.use { resp ->
+        val text = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) throw IllegalStateException("OAuth request failed with HTTP ${resp.code}: ${text.take(300)}")
+        return parseJsonObject(text.take(200_000))
+    }
+}
+
+private fun discoverAuthorizationServer(endpoint: String): DiscoveredAuth {
+    val uri = URI(endpoint)
+    val origin = "${uri.scheme}://${uri.authority}"
+    var issuer: String? = null
+    var scopes: List<String>? = null
+    try {
+        val prm = fetchOAuthJson("$origin/.well-known/oauth-protected-resource")
+        issuer = (prm.arr("authorization_servers")?.firstOrNull() as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        scopes = (prm.arr("scopes_supported") ?: buildJsonArray { }).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    } catch (_: Exception) {
+        // Fall through to issuer = endpoint origin.
+    }
+    val resolvedIssuer = issuer ?: origin
+    val base = resolvedIssuer.trimEnd('/')
+    for (candidate in listOf("$base/.well-known/openid-configuration", "$base/.well-known/oauth-authorization-server")) {
+        try {
+            val meta = fetchOAuthJson(candidate)
+            val authorizationEndpoint = meta.strOrNull("authorization_endpoint")?.takeIf { it.isNotBlank() } ?: continue
+            val tokenEndpoint = meta.strOrNull("token_endpoint")?.takeIf { it.isNotBlank() } ?: continue
+            return DiscoveredAuth(
+                issuer = resolvedIssuer,
+                authorizationEndpoint = validateOAuthEndpoint(authorizationEndpoint, "Authorization endpoint"),
+                tokenEndpoint = validateOAuthEndpoint(tokenEndpoint, "Token endpoint"),
+                registrationEndpoint = meta.strOrNull("registration_endpoint")?.takeIf { it.isNotBlank() }
+                    ?.let { validateOAuthEndpoint(it, "Registration endpoint") },
+                scopesSupported = scopes ?: (meta.arr("scopes_supported") ?: buildJsonArray { }).mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
+            )
+        } catch (_: Exception) {
+            // Try the next discovery document.
+        }
+    }
+    throw IllegalArgumentException("This endpoint does not publish OAuth discovery metadata (.well-known). Connect it with a bearer token instead (custom connector).")
+}
+
+private fun randomBase64Url(byteCount: Int): String {
+    val bytes = ByteArray(byteCount)
+    SecureRandom().nextBytes(bytes)
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+}
+
+private fun pkceChallenge(verifier: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+}
+
+private fun urlEncode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
+
+private fun oauthStart(body: JsonObject): JsonObject {
+    val endpoint = validateOAuthEndpoint(bodyString(body, "endpoint", 500))
+    val redirectUri = body.strOrNull("redirectUri")?.trim()?.takeIf { it.isNotBlank() } ?: DEFAULT_OAUTH_REDIRECT_URI
+    val redirectScheme = try { URI(redirectUri).scheme?.lowercase() } catch (_: Exception) { null }
+    if (redirectScheme != "http" && redirectScheme != "https") {
+        throw IllegalArgumentException("OAuth redirect URI must use HTTP or HTTPS.")
+    }
+    val auth = discoverAuthorizationServer(endpoint)
+    val suppliedClientId = body.strOrNull("clientId")?.trim()?.takeIf { it.isNotBlank() }
+    val clientId = suppliedClientId ?: run {
+        val registrationEndpoint = auth.registrationEndpoint
+            ?: throw IllegalArgumentException("This authorization server requires a pre-registered OAuth client. Connect with a bearer token instead (custom connector).")
+        val registered = postOAuthJson(
+            registrationEndpoint,
+            buildJsonObject {
+                put("client_name", "PocketCode")
+                put("redirect_uris", buildJsonArray { add(redirectUri) })
+                put("grant_types", buildJsonArray { add("authorization_code"); add("refresh_token") })
+                put("response_types", buildJsonArray { add("code") })
+                put("token_endpoint_auth_method", "none")
+            },
+        )
+        registered.strOrNull("client_id")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("OAuth client registration did not return a client_id.")
+    }
+    val verifier = randomBase64Url(32)
+    val state = randomBase64Url(16)
+    val params = mutableListOf(
+        "client_id" to clientId,
+        "response_type" to "code",
+        "redirect_uri" to redirectUri,
+        "code_challenge" to pkceChallenge(verifier),
+        "code_challenge_method" to "S256",
+        "state" to state,
+    )
+    if (auth.scopesSupported.isNotEmpty()) params.add("scope" to auth.scopesSupported.joinToString(" "))
+    val authorizationUrl = auth.authorizationEndpoint +
+        (if (auth.authorizationEndpoint.contains("?")) "&" else "?") +
+        params.joinToString("&") { (key, value) -> "${urlEncode(key)}=${urlEncode(value)}" }
+    return buildJsonObject {
+        put("authorizationUrl", authorizationUrl)
+        put("codeVerifier", verifier)
+        put("state", state)
+        put("clientId", clientId)
+        put("tokenEndpoint", auth.tokenEndpoint)
+        put("issuer", auth.issuer)
+        put("redirectUri", redirectUri)
+        put("endpoint", endpoint)
+    }
+}
+
+private fun oauthComplete(store: LocalStore, body: JsonObject): JsonObject {
+    val tokenEndpoint = validateOAuthEndpoint(bodyString(body, "tokenEndpoint", 500), "Token endpoint")
+    val endpoint = validateOAuthEndpoint(bodyString(body, "endpoint", 500))
+    val callbackUrl = body.strOrNull("callbackUrl") ?: body.strOrNull("url") ?: ""
+    val code = body.strOrNull("code")?.trim()?.takeIf { it.isNotBlank() }
+        ?: queryParam(callbackUrl, "code")
+        ?: throw IllegalArgumentException("Authorization code is required.")
+    val codeVerifier = bodyString(body, "codeVerifier", 200)
+    val clientId = bodyString(body, "clientId", 500)
+    val redirectUri = body.strOrNull("redirectUri")?.trim()?.takeIf { it.isNotBlank() } ?: DEFAULT_OAUTH_REDIRECT_URI
+    val form = FormBody.Builder()
+        .add("grant_type", "authorization_code")
+        .add("code", code)
+        .add("code_verifier", codeVerifier)
+        .add("client_id", clientId)
+        .add("redirect_uri", redirectUri)
+        .build()
+    val request = Request.Builder()
+        .url(tokenEndpoint)
+        .header("accept", "application/json")
+        .post(form)
+        .build()
+    var accessToken: String? = null
+    oauthHttpClient.newCall(request).execute().use { resp ->
+        val text = resp.body?.string().orEmpty()
+        val payload = try {
+            parseJsonObject(text.take(200_000))
+        } catch (_: Exception) {
+            throw IllegalStateException("OAuth token endpoint returned HTTP ${resp.code} without JSON.")
+        }
+        val oauthError = payload.strOrNull("error")
+        if (!resp.isSuccessful || !oauthError.isNullOrBlank()) {
+            val detail = payload.strOrNull("error_description") ?: oauthError ?: "HTTP ${resp.code}"
+            throw IllegalStateException("OAuth token exchange failed: $detail".take(600))
+        }
+        accessToken = payload.strOrNull("access_token")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("OAuth token response did not include an access_token.")
+    }
+    val token = accessToken ?: throw IllegalStateException("OAuth token response did not include an access_token.")
+    val id = newId()
+    val timestamp = nowIso()
+    val row = buildJsonObject {
+        put("id", id)
+        put("name", bodyString(body, "name", 80))
+        put("description", body.str("description").take(500).ifBlank { "OAuth-connected remote MCP connector" })
+        put("url", endpoint)
+        put("category", body.str("category", "Custom").take(60).ifBlank { "Custom" })
+        put("tokenEncrypted", JsonPrimitive(SecretBox.encrypt(token) ?: ""))
+        put("keyHint", JsonPrimitive(secretHint(token) ?: ""))
+        put("enabled", true)
+        put("status", "untested")
+        put("tools", buildJsonArray { })
+        put("lastError", JsonNull)
+        put("lastTestedAt", JsonNull)
+        put("createdAt", timestamp)
+        put("updatedAt", timestamp)
+    }
+    store.put("connector", id, row)
+    return buildJsonObject { put("connector", connectorDto(row)) }
 }
 
 private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: LocalAgentEngine) {
@@ -284,6 +604,7 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
                     val projectId = bodyString(body, "projectId", 80)
                     val path = safeLocalPath(bodyString(body, "path", 240))
                     val content = body.str("content")
+                    if (content.length > 1_000_000) throw IllegalArgumentException("Keep virtual files under 1 MB.")
                     val id = newId()
                     val timestamp = nowIso()
                     val file = buildJsonObject {
@@ -483,7 +804,7 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
                 val body = call.bodyObject()
                 val sessionId = bodyString(body, "sessionId", 80)
                 val prompt = bodyString(body, "prompt", 20_000)
-                val run = engine.startRun(sessionId, prompt, body.arr("attachments"))
+                val run = engine.startRun(sessionId, prompt, body.arr("attachments"), body.str("mode", "fast"))
                 buildJsonObject {
                     put("result", store.runDto(run))
                     put("workspace", buildBootstrap(store, engine, sessionId))
@@ -496,7 +817,30 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
                 val runId = bodyString(body, "runId", 80)
                 val sessionId = bodyString(body, "sessionId", 80)
                 val decisions = body.obj("decisions") ?: throw IllegalArgumentException("A decision is required for every pending action.")
-                val run = engine.resolveActions(runId, decisions)
+                val run = engine.resolveActions(runId, decisions, sessionId)
+                buildJsonObject {
+                    put("result", store.runDto(run))
+                    put("workspace", buildBootstrap(store, engine, sessionId))
+                }
+            }
+        }
+        post("/agent/stop") {
+            api(call) {
+                val body = call.bodyObject()
+                val sessionId = bodyString(body, "sessionId", 80)
+                val stopped = engine.stopSessionRuns(sessionId)
+                buildJsonObject {
+                    put("cancelled", buildJsonArray { stopped.forEach { add(store.runDto(it)) } })
+                    put("workspace", buildBootstrap(store, engine, sessionId))
+                }
+            }
+        }
+        post("/agent/retry") {
+            api(call) {
+                val body = call.bodyObject()
+                val runId = bodyString(body, "runId", 80)
+                val sessionId = bodyString(body, "sessionId", 80)
+                val run = engine.retryRun(runId, sessionId)
                 buildJsonObject {
                     put("result", store.runDto(run))
                     put("workspace", buildBootstrap(store, engine, sessionId))
@@ -583,11 +927,141 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
             }
         }
         post("/memories/generate") {
-            api(call) { buildJsonObject { put("saved", 0) } }
+            api(call) {
+                val body = call.bodyObject()
+                val sessionId = bodyString(body, "sessionId", 80)
+                val session = store.get("session", sessionId) ?: throw IllegalArgumentException("Session not found.")
+                val providerId = session.strOrNull("providerId") ?: throw IllegalArgumentException("Connect a provider to generate memory.")
+                val provider = store.get("provider", providerId) ?: throw IllegalArgumentException("Provider not found.")
+                val usable = store.list("message")
+                    .filter { it.str("sessionId") == sessionId }
+                    .sortedBy { it.int("sequence") }
+                    .takeLast(40)
+                    .filter { it.str("role") != "tool" }
+                    .joinToString("\n\n") { "${it.str("role")}: ${it.str("content")}" }
+                    .take(40_000)
+                if (usable.isBlank()) throw IllegalArgumentException("This session has no conversation to summarize.")
+                val sensitive = store.preferences().bool("sensitiveMemory", false)
+                val systemPrompt = "Extract durable user preferences and project facts for future coding sessions. Return ONLY a JSON array of 0-5 concise strings. Do not include secrets, access tokens, transient task details, or assumptions. " +
+                    (if (sensitive) {
+                        "The user explicitly permits sensitive topics when they are durable and relevant."
+                    } else {
+                        "Exclude health, religion, political views, and other sensitive personal topics."
+                    }) +
+                    " If nothing is durable, return []."
+                val reply = LocalProviderClient.callProvider(
+                    connection = store.connection(provider),
+                    system = systemPrompt,
+                    messages = buildJsonArray {
+                        add(buildJsonObject { put("role", "user"); put("content", usable) })
+                    },
+                    maxTokens = 900,
+                    temperature = 0.0,
+                )
+                val cleaned = reply.text.trim()
+                    .removePrefix("```json")
+                    .removePrefix("```")
+                    .removeSuffix("```")
+                    .trim()
+                val parsed = try {
+                    Json.parseToJsonElement(cleaned)
+                } catch (_: Exception) {
+                    throw IllegalArgumentException("The model did not return a valid memory array. No memories were saved.")
+                }
+                val items = (parsed as? JsonArray)?.mapNotNull { element ->
+                    (element as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.length > 2 }
+                }?.take(5)?.map { it.take(1200) }
+                    ?: throw IllegalArgumentException("The model did not return a memory array.")
+                val timestamp = nowIso()
+                items.forEach { content ->
+                    val id = newId()
+                    store.put("memory", id, buildJsonObject {
+                        put("id", id)
+                        put("content", content)
+                        put("source", "session:$sessionId")
+                        put("createdAt", timestamp)
+                        put("updatedAt", timestamp)
+                    })
+                }
+                buildJsonObject {
+                    put("saved", items.size)
+                    put("memories", buildJsonArray { store.list("memory").sortedBy { it.str("createdAt") }.forEach { add(it) } })
+                }
+            }
         }
         route("/connectors") {
+            get("/catalog") {
+                api(call) {
+                    buildJsonObject {
+                        put("connectors", buildJsonArray { CONNECTOR_CATALOG.forEach { add(it) } })
+                        put("registryOk", false)
+                        put("registryError", JsonNull)
+                        put("fetchedAt", nowIso())
+                    }
+                }
+            }
+            post("/oauth") {
+                api(call) {
+                    val body = call.bodyObject()
+                    when (bodyString(body, "action", 20)) {
+                        "start" -> oauthStart(body)
+                        "complete" -> oauthComplete(store, body)
+                        else -> throw IllegalArgumentException("Unknown OAuth action.")
+                    }
+                }
+            }
             post("/test") {
-                api(call) { throw IllegalArgumentException("Remote MCP connectors are not available in the local embedded server yet.") }
+                val body = try { call.bodyObject() } catch (error: Throwable) {
+                    respondJson(call, errorJson(error), HttpStatusCode.BadRequest)
+                    return@post
+                }
+                val id = body.strOrNull("id")?.trim().orEmpty()
+                if (id.isEmpty()) {
+                    respondJson(call, buildJsonObject { put("error", "Connector ID is required.") }, HttpStatusCode.BadRequest)
+                    return@post
+                }
+                val row = store.get("connector", id)
+                if (row == null) {
+                    respondJson(call, buildJsonObject { put("error", "Connector not found.") }, HttpStatusCode.BadRequest)
+                    return@post
+                }
+                val credential = SecretBox.decrypt(row.strOrNull("tokenEncrypted"))
+                try {
+                    val discovery = LocalConnectors.discover(
+                        endpoint = row.str("url"),
+                        token = credential.ifBlank { null },
+                    )
+                    val timestamp = nowIso()
+                    val map = row.toMutableMap().apply {
+                        put("status", JsonPrimitive("connected"))
+                        put("tools", buildJsonArray { discovery.tools.forEach { add(it) } })
+                        put("lastError", JsonNull)
+                        put("lastTestedAt", JsonPrimitive(timestamp))
+                        put("updatedAt", JsonPrimitive(timestamp))
+                    }
+                    val updated = JsonObject(map)
+                    store.put("connector", id, updated)
+                    respondJson(call, buildJsonObject {
+                        put("connector", connectorDto(updated))
+                        put("serverInfo", discovery.serverInfo ?: JsonNull)
+                    })
+                } catch (error: Throwable) {
+                    val rawMessage = error.message ?: "Discovery failed"
+                    val message = if (credential.isNotBlank()) rawMessage.replace(credential, "[redacted]") else rawMessage
+                    val timestamp = nowIso()
+                    val map = row.toMutableMap().apply {
+                        put("status", JsonPrimitive("failed"))
+                        put("lastError", JsonPrimitive(message.take(1200)))
+                        put("lastTestedAt", JsonPrimitive(timestamp))
+                        put("updatedAt", JsonPrimitive(timestamp))
+                    }
+                    val updated = JsonObject(map)
+                    store.put("connector", id, updated)
+                    respondJson(call, buildJsonObject {
+                        put("error", message)
+                        put("connector", connectorDto(updated))
+                    }, HttpStatusCode.BadRequest)
+                }
             }
             post {
                 api(call) {
@@ -662,6 +1136,10 @@ private fun io.ktor.server.routing.Route.staticRoutes(assets: android.content.re
     get("/{path...}") {
         val raw = call.parameters.getAll("path")?.joinToString("/").orEmpty()
         var target = raw.ifBlank { "index.html" }
+        if (target == "api" || target.startsWith("api/")) {
+            respondJson(call, buildJsonObject { put("error", "Not found") }, HttpStatusCode.NotFound)
+            return@get
+        }
         if (target.endsWith("/")) target += "index.html"
         if (target == "workspace" || target == "workspace/index.html") target = "workspace/index.html"
         val mime = when (target.substringAfterLast('.', "").lowercase()) {

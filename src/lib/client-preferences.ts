@@ -7,6 +7,7 @@ import { requestDeviceBackupSync } from "./device-backup";
 
 const KEY = "pocket-harness-workspace-v1";
 const SERVER_KEY = "pocket-harness-server-url-v1";
+const SERVER_TOKEN_KEY = "pocket-harness-api-token-v1";
 
 export type WorkspacePreferences = {
   sessionId?: string;
@@ -55,6 +56,31 @@ export async function writeServerUrl(value: string) {
   try {
     if (Capacitor.isNativePlatform()) await Preferences.set({ key: SERVER_KEY, value });
     else window.localStorage.setItem(SERVER_KEY, value);
+  } catch {
+    // Persistence is best-effort when browser storage is unavailable.
+  }
+}
+
+export async function readServerToken(): Promise<string | undefined> {
+  try {
+    const raw = Capacitor.isNativePlatform()
+      ? (await Preferences.get({ key: SERVER_TOKEN_KEY })).value
+      : window.localStorage.getItem(SERVER_TOKEN_KEY);
+    const token = raw?.trim();
+    return token ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function writeServerToken(value: string) {
+  const token = value.trim();
+  try {
+    if (Capacitor.isNativePlatform()) {
+      if (token) await Preferences.set({ key: SERVER_TOKEN_KEY, value: token });
+      else await Preferences.remove({ key: SERVER_TOKEN_KEY });
+    } else if (token) window.localStorage.setItem(SERVER_TOKEN_KEY, token);
+    else window.localStorage.removeItem(SERVER_TOKEN_KEY);
   } catch {
     // Persistence is best-effort when browser storage is unavailable.
   }

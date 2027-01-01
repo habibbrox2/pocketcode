@@ -1,6 +1,7 @@
 package app.pocketharness.claude.local
 
 import app.pocketharness.claude.backup.BackupRuntime
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Call
 
 val DEFAULT_LOCAL_SYSTEM_PROMPT = """You are Claude Code operating inside a local Android coding harness. Work directly on the user's virtual project with the supplied tools.
 Rules:
@@ -164,6 +166,65 @@ private fun makeDiff(path: String, before: String?, after: String?): String {
 }
 
 class LocalAgentEngine(private val store: LocalStore) {
+    // In-process cancellation registry, mirroring the web run-cancellation
+    // store: a stop request remembers itself even if it lands before the
+    // driving loop registers, and cancels any in-flight provider call.
+    private val cancellationRequests: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val activeCalls: ConcurrentHashMap<String, MutableSet<Call>> = ConcurrentHashMap()
+
+    private fun registerCall(runId: String, call: Call) {
+        val calls = synchronized(activeCalls) {
+            activeCalls.getOrPut(runId) { ConcurrentHashMap.newKeySet() }
+        }
+        calls.add(call)
+        if (runId in cancellationRequests) call.cancel()
+    }
+
+    private fun unregisterCall(runId: String, call: Call) {
+        activeCalls[runId]?.remove(call)
+    }
+
+    private fun clearCancellation(runId: String) {
+        cancellationRequests.remove(runId)
+    }
+
+    /** Request cancellation for one run; returns true when a live call was aborted. */
+    fun requestRunCancellation(runId: String): Boolean {
+        cancellationRequests.add(runId)
+        val calls = activeCalls[runId]
+        calls?.forEach { it.cancel() }
+        return !calls.isNullOrEmpty()
+    }
+
+    private fun isCancellationRequested(runId: String): Boolean = runId in cancellationRequests
+
+    private suspend fun cancellationRequested(runId: String): Boolean =
+        isCancellationRequested(runId) || store.get("run", runId)?.str("status") == "cancelled"
+
+    private data class ConnectorToolRef(
+        val connector: JsonObject,
+        val tool: JsonObject,
+        val providerName: String,
+    )
+
+    private fun connectorProviderName(connectorId: String, toolName: String): String =
+        "mcp_${connectorId.replace("-", "").take(10)}_$toolName"
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .take(120)
+
+    private suspend fun connectorToolRefs(): List<ConnectorToolRef> {
+        return store.list("connector")
+            .filter { it.bool("enabled", true) && it.str("status") == "connected" }
+            .sortedBy { it.str("createdAt") }
+            .flatMap { connector ->
+                val connectorId = connector.str("id")
+                (connector.arr("tools") ?: buildJsonArray { }).mapNotNull { element ->
+                    val tool = element as? JsonObject ?: return@mapNotNull null
+                    ConnectorToolRef(connector, tool, connectorProviderName(connectorId, tool.str("name")))
+                }
+            }
+    }
+
     private suspend fun filesFor(projectId: String): List<JsonObject> =
         store.list("file").filter { it.str("projectId") == projectId }.sortedBy { it.str("path") }
 
@@ -301,7 +362,65 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
     }
 
-    suspend fun startRun(sessionId: String, prompt: String, attachments: JsonArray? = null): JsonObject {
+    private suspend fun cancelRun(runId: String, sessionId: String, state: MutableMap<String, JsonElement>? = null): JsonObject {
+        val run = store.get("run", runId)
+        updateRun(runId) { map ->
+            map["status"] = JsonPrimitive("cancelled")
+            map["error"] = JsonPrimitive("Stopped by user.")
+            map["completedAt"] = JsonPrimitive(nowIso())
+            map["durationMs"] = JsonPrimitive(run?.int("durationMs") ?: 0)
+            if (state != null) map["state"] = JsonObject(state)
+        }
+        updateSession(sessionId) { map ->
+            map["status"] = JsonPrimitive("idle")
+            map["updatedAt"] = JsonPrimitive(nowIso())
+        }
+        return store.get("run", runId)!!
+    }
+
+    /**
+     * Stop every active run in a session: remember the cancellation, abort any
+     * in-flight provider call, reject pending approvals, and persist the
+     * cancelled state. The driving loop observes the same request and exits
+     * through its cancellation path instead of overwriting the run.
+     */
+    suspend fun stopSessionRuns(sessionId: String): List<JsonObject> {
+        val active = store.list("run").filter {
+            it.str("sessionId") == sessionId && (it.str("status") == "running" || it.str("status") == "awaiting_approval")
+        }
+        val stopped = mutableListOf<JsonObject>()
+        for (run in active) {
+            val runId = run.str("id")
+            requestRunCancellation(runId)
+            store.list("toolAction")
+                .filter { it.str("runId") == runId && it.str("status") == "pending" }
+                .forEach { action ->
+                    val note = "Cancelled by user before this action ran."
+                    val actionMap = action.toMutableMap().apply {
+                        put("status", JsonPrimitive("rejected"))
+                        put("result", JsonPrimitive(note))
+                        put("resolvedAt", JsonPrimitive(nowIso()))
+                    }
+                    store.put("toolAction", action.str("id"), JsonObject(actionMap))
+                    action.strOrNull("messageId")?.let { messageId ->
+                        updateMessage(messageId) { map ->
+                            map["status"] = JsonPrimitive("rejected")
+                            map["toolOutput"] = JsonPrimitive(note)
+                        }
+                    }
+                }
+            stopped.add(cancelRun(runId, sessionId))
+        }
+        if (active.isNotEmpty()) {
+            updateSession(sessionId) { map ->
+                map["status"] = JsonPrimitive("idle")
+                map["updatedAt"] = JsonPrimitive(nowIso())
+            }
+        }
+        return stopped
+    }
+
+    suspend fun startRun(sessionId: String, prompt: String, attachments: JsonArray? = null, mode: String = "fast"): JsonObject {
         BackupRuntime.assertNotMaintaining()
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) throw IllegalArgumentException("Enter a task before starting a run.")
@@ -321,11 +440,44 @@ class LocalAgentEngine(private val store: LocalStore) {
         val previousMessages = if (previous != null && preferences.bool("shareContextHistory", true)) {
             (previous.obj("state")?.arr("messages") ?: buildJsonArray { }).toList()
         } else emptyList()
+        val safeAttachments = (attachments ?: buildJsonArray { })
+            .mapNotNull { it as? JsonObject }
+            .filter { it.str("mime").startsWith("image/") && it.str("data").length < 2_800_000 }
+            .take(3)
+        val userContent: JsonElement = if (safeAttachments.isEmpty()) {
+            JsonPrimitive(cleanPrompt)
+        } else if (provider.str("protocol") == "anthropic") {
+            buildJsonArray {
+                add(buildJsonObject { put("type", "text"); put("text", cleanPrompt) })
+                safeAttachments.forEach { attachment ->
+                    add(buildJsonObject {
+                        put("type", "image")
+                        put("source", buildJsonObject {
+                            put("type", "base64")
+                            put("media_type", attachment.str("mime"))
+                            put("data", attachment.str("data"))
+                        })
+                    })
+                }
+            }
+        } else {
+            buildJsonArray {
+                add(buildJsonObject { put("type", "text"); put("text", cleanPrompt) })
+                safeAttachments.forEach { attachment ->
+                    add(buildJsonObject {
+                        put("type", "image_url")
+                        put("image_url", buildJsonObject {
+                            put("url", "data:${attachment.str("mime")};base64,${attachment.str("data")}")
+                        })
+                    })
+                }
+            }
+        }
         val conversation = buildJsonArray {
             previousMessages.forEach { add(it) }
-            add(buildJsonObject { put("role", "user"); put("content", cleanPrompt) })
+            add(buildJsonObject { put("role", "user"); put("content", userContent) })
         }
-        addMessage(sessionId, null, "user", cleanPrompt, attachments = attachments)
+        addMessage(sessionId, null, "user", cleanPrompt, attachments = JsonArray(safeAttachments))
         val runId = newId()
         val startedAt = nowIso()
         val run = buildJsonObject {
@@ -342,6 +494,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             put("state", buildJsonObject {
                 put("messages", conversation)
                 put("pendingResults", buildJsonArray { })
+                put("mode", if (mode == "reasoning") "reasoning" else "fast")
             })
             put("startedAt", startedAt)
             put("completedAt", JsonNull)
@@ -357,6 +510,15 @@ class LocalAgentEngine(private val store: LocalStore) {
     }
 
     suspend fun driveRun(runId: String): JsonObject {
+        return try {
+            driveRunLoop(runId)
+        } finally {
+            clearCancellation(runId)
+            activeCalls.remove(runId)
+        }
+    }
+
+    private suspend fun driveRunLoop(runId: String): JsonObject {
         var run = store.get("run", runId) ?: throw IllegalArgumentException("Run not found.")
         val session = store.get("session", run.str("sessionId")) ?: throw IllegalArgumentException("Session not found.")
         val provider = store.get("provider", run.str("providerId")) ?: run {
@@ -365,23 +527,68 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         val connection = store.connection(provider)
         val preferences = store.preferences()
-        val tools = if (preferences.bool("fileTools", true)) BASE_TOOLS else BASE_TOOLS.filter { it.name !in MUTATING_TOOLS }
+        val fileTools = if (preferences.bool("fileTools", true)) BASE_TOOLS else BASE_TOOLS.filter { it.name !in MUTATING_TOOLS }
+        val connectorRefs = if (preferences.bool("networkEgress", false) && preferences.bool("connectorDiscovery", true)) {
+            connectorToolRefs()
+        } else {
+            emptyList()
+        }
+        val connectorTools = connectorRefs.map { ref ->
+            val tool = ref.tool
+            LocalProviderTool(
+                ref.providerName,
+                "[Remote MCP; ${if (tool.bool("readOnly")) "read-only" else "approval required"}] ${tool.str("description", "Remote tool discovered through MCP")}",
+                tool.obj("inputSchema") ?: buildJsonObject { put("type", "object"); put("properties", buildJsonObject { }) },
+            )
+        }
+        val tools = fileTools + connectorTools
         val state = stateOf(run)
+        val pendingRecovery = state["pendingResults"] as? JsonArray
+        if (pendingRecovery != null && pendingRecovery.isNotEmpty()) {
+            state["messages"] = appendToolResults(connection.protocol, state["messages"] as JsonArray, pendingRecovery)
+            state["pendingResults"] = buildJsonArray { }
+        }
+        val mode = state["mode"]?.let { (it as? JsonPrimitive)?.contentOrNull } ?: "fast"
         var steps = run.int("steps")
         var inputTokens = run.int("inputTokens")
         var outputTokens = run.int("outputTokens")
         val maxSteps = session.int("maxSteps", 8)
         val startedAtMs = System.currentTimeMillis()
 
+        suspend fun stopIfCancelled(): JsonObject? {
+            if (!cancellationRequested(runId)) return null
+            updateRun(runId) { map ->
+                map["steps"] = JsonPrimitive(steps)
+                map["inputTokens"] = JsonPrimitive(inputTokens)
+                map["outputTokens"] = JsonPrimitive(outputTokens)
+                map["state"] = JsonObject(state)
+            }
+            return cancelRun(runId, session.str("id"), state)
+        }
+
         while (steps < maxSteps) {
+            stopIfCancelled()?.let { return it }
             val reply = try {
                 LocalProviderClient.callProvider(
                     connection = connection,
                     system = session.str("systemPrompt").ifBlank { DEFAULT_LOCAL_SYSTEM_PROMPT },
                     messages = (state["messages"] as? JsonArray) ?: buildJsonArray { },
                     tools = tools,
+                    maxTokens = if (mode == "reasoning") {
+                        minOf(64_000, maxOf(connection.maxTokens * 2, 8192))
+                    } else {
+                        connection.maxTokens
+                    },
+                    mode = mode,
+                    isCancelled = { isCancellationRequested(runId) },
+                    registerCall = { call -> registerCall(runId, call) },
+                    unregisterCall = { call -> unregisterCall(runId, call) },
                 )
             } catch (error: Exception) {
+                stopIfCancelled()?.let { return it }
+                if (error is ProviderCancelledException || isCancellationRequested(runId)) {
+                    return cancelRun(runId, session.str("id"), state)
+                }
                 return failRunAndReturn(runId, session.str("id"), error.message ?: "Provider request failed")
             }
             steps += 1
@@ -402,6 +609,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             }
 
             if (reply.calls.isEmpty()) {
+                stopIfCancelled()?.let { return it }
                 val duration = (System.currentTimeMillis() - startedAtMs).toInt() + run.int("durationMs")
                 updateRun(runId) { map ->
                     map["status"] = JsonPrimitive("completed")
@@ -418,14 +626,33 @@ class LocalAgentEngine(private val store: LocalStore) {
 
             val turnResults = mutableListOf<JsonElement>()
             var pendingCount = 0
-            for (call in reply.calls) {
+            for ((callIndex, call) in reply.calls.withIndex()) {
+                if (callIndex > 0 && isCancellationRequested(runId)) {
+                    reply.calls.drop(callIndex).forEach { remaining ->
+                        turnResults.add(buildJsonObject {
+                            put("callId", remaining.id)
+                            put("content", "Cancelled by user before this tool ran.")
+                            put("isError", true)
+                        })
+                    }
+                    break
+                }
                 val toolMessage = addMessage(
                     session.str("id"), runId, "tool", toolName = call.name, providerCallId = call.id,
                     toolInput = call.input, status = "running",
                 )
-                if (call.name in MUTATING_TOOLS && preferences.bool("fileTools", true)) {
+                val remoteRef = connectorRefs.firstOrNull { it.providerName == call.name }
+                val remoteNeedsApproval = remoteRef != null && !remoteRef.tool.bool("readOnly")
+                if ((call.name in MUTATING_TOOLS && preferences.bool("fileTools", true)) || remoteNeedsApproval) {
                     try {
-                        val preview = previewMutation(session.str("projectId"), call.name, call.input)
+                        val preview = if (remoteNeedsApproval) {
+                            buildJsonObject {
+                                put("path", JsonNull)
+                                put("diff", "Remote MCP mutation: ${call.name}\n${call.input}")
+                            }
+                        } else {
+                            previewMutation(session.str("projectId"), call.name, call.input)
+                        }
                         val actionId = newId()
                         store.put("toolAction", actionId, buildJsonObject {
                             put("id", actionId)
@@ -460,7 +687,16 @@ class LocalAgentEngine(private val store: LocalStore) {
                     continue
                 }
                 try {
-                    val result = executeReadTool(session.str("projectId"), call.name, call.input)
+                    val result = if (remoteRef != null) {
+                        LocalConnectors.executeTool(
+                            endpoint = remoteRef.connector.str("url"),
+                            token = SecretBox.decrypt(remoteRef.connector.strOrNull("tokenEncrypted")),
+                            toolName = remoteRef.tool.str("name"),
+                            input = call.input,
+                        )
+                    } else {
+                        executeReadTool(session.str("projectId"), call.name, call.input)
+                    }
                     updateMessage(toolMessage.str("id")) { map ->
                         map["status"] = JsonPrimitive("complete")
                         map["toolOutput"] = JsonPrimitive(result)
@@ -478,6 +714,7 @@ class LocalAgentEngine(private val store: LocalStore) {
 
             if (pendingCount > 0) {
                 state["pendingResults"] = JsonArray(turnResults)
+                stopIfCancelled()?.let { return it }
                 updateRun(runId) { map ->
                     map["status"] = JsonPrimitive("awaiting_approval")
                     map["state"] = JsonObject(state)
@@ -501,6 +738,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             }
         }
 
+        stopIfCancelled()?.let { return it }
         return failRunAndReturn(runId, session.str("id"), "Step budget exhausted after $maxSteps model calls. Increase the session limit or start a focused follow-up.")
     }
 
@@ -509,10 +747,13 @@ class LocalAgentEngine(private val store: LocalStore) {
         return store.get("run", runId)!!
     }
 
-    suspend fun resolveActions(runId: String, decisions: JsonObject): JsonObject {
+    suspend fun resolveActions(runId: String, decisions: JsonObject, sessionId: String? = null): JsonObject {
         BackupRuntime.assertNotMaintaining()
         val run = store.get("run", runId) ?: throw IllegalArgumentException("Run not found.")
         if (run.str("status") != "awaiting_approval") throw IllegalArgumentException("This run is not waiting for approval.")
+        if (sessionId != null && run.str("sessionId") != sessionId) {
+            throw IllegalArgumentException("That run does not belong to this session.")
+        }
         val session = store.get("session", run.str("sessionId")) ?: throw IllegalArgumentException("Session not found.")
         val provider = store.get("provider", run.str("providerId")) ?: throw IllegalArgumentException("Provider not found.")
         val protocol = provider.str("protocol", "openai")
@@ -527,14 +768,53 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         val state = stateOf(run)
         val results = ((state["pendingResults"] as? JsonArray) ?: buildJsonArray { }).toMutableList()
-        for (action in pending) {
+        for ((actionIndex, action) in pending.withIndex()) {
+            if (isCancellationRequested(runId)) {
+                for (rest in pending.drop(actionIndex)) {
+                    val note = "Cancelled by user before this action ran."
+                    val restMap = rest.toMutableMap().apply {
+                        put("status", JsonPrimitive("rejected"))
+                        put("result", JsonPrimitive(note))
+                        put("resolvedAt", JsonPrimitive(nowIso()))
+                    }
+                    store.put("toolAction", rest.str("id"), JsonObject(restMap))
+                    rest.strOrNull("messageId")?.let { messageId ->
+                        updateMessage(messageId) { map ->
+                            map["status"] = JsonPrimitive("rejected")
+                            map["toolOutput"] = JsonPrimitive(note)
+                        }
+                    }
+                    results.add(buildJsonObject {
+                        put("callId", rest.str("providerCallId"))
+                        put("content", note)
+                        put("isError", true)
+                    })
+                }
+                state["messages"] = appendToolResults(protocol, state["messages"] as JsonArray, JsonArray(results))
+                state["pendingResults"] = buildJsonArray { }
+                updateRun(runId) { map -> map["state"] = JsonObject(state) }
+                return cancelRun(runId, session.str("id"), state)
+            }
             val decision = decisions.str(action.str("id"))
             var output = "The user rejected this mutation. No files were changed."
             var status = "rejected"
             var isError = true
             if (decision == "approved") {
                 try {
-                    output = commitMutation(session.str("projectId"), action.str("toolName"), action.obj("input") ?: buildJsonObject { })
+                    val toolName = action.str("toolName")
+                    val input = action.obj("input") ?: buildJsonObject { }
+                    output = if (toolName.startsWith("mcp_")) {
+                        val ref = connectorToolRefs().firstOrNull { it.providerName == toolName }
+                            ?: throw IllegalStateException("The remote connector or tool is no longer enabled. Rediscover it and retry.")
+                        LocalConnectors.executeTool(
+                            endpoint = ref.connector.str("url"),
+                            token = SecretBox.decrypt(ref.connector.strOrNull("tokenEncrypted")),
+                            toolName = ref.tool.str("name"),
+                            input = input,
+                        )
+                    } else {
+                        commitMutation(session.str("projectId"), toolName, input)
+                    }
                     status = "applied"
                     isError = false
                 } catch (error: Exception) {
@@ -562,6 +842,9 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         state["pendingResults"] = buildJsonArray { }
         state["messages"] = appendToolResults(protocol, state["messages"] as JsonArray, JsonArray(results))
+        if (isCancellationRequested(runId)) {
+            return cancelRun(runId, session.str("id"), state)
+        }
         updateRun(runId) { map ->
             map["status"] = JsonPrimitive("running")
             map["error"] = JsonNull
@@ -569,6 +852,41 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         updateSession(session.str("id")) { map ->
             map["status"] = JsonPrimitive("running")
+            map["updatedAt"] = JsonPrimitive(nowIso())
+        }
+        return driveRun(runId)
+    }
+
+    suspend fun retryRun(runId: String, sessionId: String): JsonObject {
+        BackupRuntime.assertNotMaintaining()
+        val session = store.get("session", sessionId) ?: throw IllegalArgumentException("Session not found.")
+        val run = store.get("run", runId) ?: throw IllegalArgumentException("Run not found.")
+        if (run.str("sessionId") != sessionId) throw IllegalArgumentException("That run does not belong to this session.")
+        if (run.str("status") == "running") throw IllegalArgumentException("That run is still running.")
+        if (run.str("status") == "completed") throw IllegalArgumentException("Completed runs do not need a retry. Start a follow-up instead.")
+        if (run.str("status") == "awaiting_approval") throw IllegalArgumentException("Resolve the pending approvals before retrying.")
+        val provider = store.get("provider", session.strOrNull("providerId") ?: "")
+            ?: throw IllegalArgumentException("Connect a provider before retrying.")
+        if (run.str("providerId") != provider.str("id")) {
+            throw IllegalArgumentException("The active provider changed since this run. Start a follow-up with the new provider.")
+        }
+        clearCancellation(runId)
+        activeCalls.remove(runId)
+        val state = stateOf(run)
+        updateRun(runId) { map ->
+            map["status"] = JsonPrimitive("running")
+            map["error"] = JsonNull
+            map["steps"] = JsonPrimitive(0)
+            map["completedAt"] = JsonNull
+            map["durationMs"] = JsonPrimitive(0)
+            map["providerId"] = JsonPrimitive(provider.str("id"))
+            map["model"] = JsonPrimitive(provider.str("model"))
+            map["state"] = JsonObject(state)
+        }
+        updateSession(sessionId) { map ->
+            map["status"] = JsonPrimitive("running")
+            map["providerId"] = JsonPrimitive(provider.str("id"))
+            map["model"] = JsonPrimitive(provider.str("model"))
             map["updatedAt"] = JsonPrimitive(nowIso())
         }
         return driveRun(runId)

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Archive, ArrowUpRight, BookOpen, CalendarDays, Check, ChevronRight, CircleAlert,
   FilePlus2, FolderGit2, Globe2, KeyRound, LoaderCircle, MapPin, Mic2, Network,
@@ -76,7 +76,7 @@ export function ProjectsScreen(props: ScreenProps) {
       <div className="native-screen-scroll native-projects-screen">
         <div className="native-search"><Search size={20} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search projects" aria-label="Search projects" /></div>
         <NativeSectionLabel>Pinned</NativeSectionLabel>
-        {pinned.length ? pinned.map(row) : <div className="native-pinned-empty"><Pin size={22} /><p>Pin projects you use often. They'll show here.</p></div>}
+        {pinned.length ? pinned.map(row) : <div className="native-pinned-empty"><Pin size={22} /><p>Pin projects you use often. They&apos;ll show here.</p></div>}
         <NativeSectionLabel>All projects · {projects.length}</NativeSectionLabel>
         <div className="project-list">{projects.map(row)}{!projects.length && <NativeEmpty icon={<Archive size={28} />} title="No projects found" description="Create a new project or change your search." />}</div>
         <button className="native-fab" onClick={() => setCreating(true)}><Plus size={20} /> New project</button>
@@ -135,74 +135,119 @@ export function ConnectorsScreen(props: ScreenProps) {
   );
 }
 
+/** Accept either a bare authorization code or the full redirect URL. */
+function extractOAuthCode(value: string): string {
+  const trimmed = value.trim();
+  try {
+    const url = new URL(trimmed);
+    return url.searchParams.get("code") ?? trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
 export function ConnectorBrowseScreen(props: ScreenProps) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [directory, setDirectory] = useState<{ connectors: DirectoryConnector[]; registryOk: boolean; registryError: string | null; fetchedAt: string } | null>(null);
   const [selected, setSelected] = useState<DirectoryConnector | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [oauthCode, setOAuthCode] = useState("");
   const [oauthExchanging, setOAuthExchanging] = useState(false);
-  
+  const [oauthStarting, setOAuthStarting] = useState(false);
+  const [oauthSession, setOAuthSession] = useState<{
+    authorizationUrl: string;
+    codeVerifier: string;
+    clientId: string;
+    tokenEndpoint: string;
+    redirectUri: string;
+    endpoint: string;
+    connector: DirectoryConnector;
+  } | null>(null);
+
   // Load directory from API on mount
   useEffect(() => {
-    setLoading(true);
-    setError("");
-    setDirectory(null);
-    apiFetch("/api/connectors/catalog?refresh=1").then((directory: any) => {
-      setDirectory(directory);
-      setLoading(false);
-    }).catch((err: any) => {
-      setError(err instanceof Error ? err.message : "Could not fetch connector catalog");
-      setLoading(false);
-    });
+    let cancelled = false;
+    apiFetch("/api/connectors/catalog?refresh=1")
+      .then((response) => parseApiResponse<{ connectors: DirectoryConnector[]; registryOk: boolean; registryError: string | null; fetchedAt: string }>(response))
+      .then((directory) => {
+        if (cancelled) return;
+        setDirectory(directory);
+        setLoading(false);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setError(error instanceof Error ? error.message : "Could not fetch connector catalog");
+        setLoading(false);
+      });
+    return () => { cancelled = true; };
   }, []);
   
   const DIRECTORY_CATALOG = directory?.connectors || CONNECTOR_CATALOG;
   const categories = ["All", ...Array.from(new Set(DIRECTORY_CATALOG.map((item) => item.category)))];
-  const filtered = useMemo(() => DIRECTORY_CATALOG.filter((item) => (category === "All" || item.category === category) && `${item.name} ${item.description}`.toLowerCase().includes(query.toLowerCase())), [category, query]);
+  const filtered = DIRECTORY_CATALOG.filter((item) => (category === "All" || item.category === category) && `${item.name} ${item.description}`.toLowerCase().includes(query.toLowerCase()));
   
   const startOAuth = async (connector: DirectoryConnector) => {
-    setOAuthExchanging(false);
+    if (!connector.url) {
+      props.notify("This catalog entry has no MCP endpoint URL. Add it as a custom connector with a bearer token instead.", true);
+      return;
+    }
+    setOAuthStarting(true);
     try {
-      const started = await fetch("/api/connectors/oauth/start", {
+      const started = await parseApiResponse<{
+        authorizationUrl: string;
+        codeVerifier: string;
+        clientId: string;
+        tokenEndpoint: string;
+        redirectUri: string;
+        endpoint: string;
+      }>(await apiFetch("/api/connectors/oauth", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ endpoint: connector.url || "", redirectUri: undefined, clientId: undefined }),
-      });
-      const data = await started.json();
-      // Store authorization URL and code exchange state
+        body: JSON.stringify({ action: "start", endpoint: connector.url }),
+      }));
+      setOAuthSession({ ...started, connector });
       setOAuthCode("");
-      setCustomOpen(true);
-    } catch (err: any) {
-      props.notify(`OAuth start failed: ${err instanceof Error ? err.message : err}`, true);
+      window.open(started.authorizationUrl, "_blank", "noopener,noreferrer");
+    } catch (error) {
+      props.notify(`OAuth start failed: ${error instanceof Error ? error.message : error}`, true);
+    } finally {
+      setOAuthStarting(false);
     }
   };
-  
+
   const completeOAuth = async () => {
-    if (!oauthCode.trim()) return;
+    if (!oauthSession || !oauthCode.trim()) return;
     setOAuthExchanging(true);
     try {
-      const completed = await fetch("/api/connectors/oauth/complete", {
+      await parseApiResponse(await apiFetch("/api/connectors/oauth", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code: oauthCode, codeVerifier: "", clientId: "", tokenEndpoint: "", redirectUri: "http://127.0.0.1:53682/oauth/callback" }),
-      });
-      const data = await completed.json();
-      // Save the new connector
-      if (data.connector) {
-        await parseApiResponse(await apiFetch("/api/connectors", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ id: data.connector.id, name: data.connector.name, url: data.connector.url, token: data.connector.tokenEncrypted, category: data.connector.category, description: data.connector.description }),
-        }));
-      }
-      await parseApiResponse<typeof props.data>(await apiFetch("/api/bootstrap")); props.notify("Connector added via OAuth"); setCustomOpen(false); setSelected(null);
-    } catch (err: any) {
-      props.notify(`OAuth exchange failed: ${err instanceof Error ? err.message : err}`, true);
-    } finally { setOAuthExchanging(false); }
+        body: JSON.stringify({
+          action: "complete",
+          code: extractOAuthCode(oauthCode),
+          codeVerifier: oauthSession.codeVerifier,
+          clientId: oauthSession.clientId,
+          tokenEndpoint: oauthSession.tokenEndpoint,
+          redirectUri: oauthSession.redirectUri,
+          endpoint: oauthSession.endpoint,
+          name: oauthSession.connector.name,
+          description: oauthSession.connector.description,
+          category: oauthSession.connector.category,
+        }),
+      }));
+      props.onWorkspace(await parseApiResponse<typeof props.data>(await apiFetch("/api/bootstrap")));
+      props.notify("Connector added via OAuth. Open Connectors to test discovery.");
+      setOAuthSession(null);
+      setOAuthCode("");
+      setSelected(null);
+    } catch (error) {
+      props.notify(`OAuth exchange failed: ${error instanceof Error ? error.message : error}`, true);
+    } finally {
+      setOAuthExchanging(false);
+    }
   };
   
   return (
@@ -233,15 +278,20 @@ export function ConnectorBrowseScreen(props: ScreenProps) {
             <p className="native-sheet-copy">{selected.description}</p>
             <div className="catalog-requirement"><KeyRound size={18} /><span><strong>Connection requirement</strong><small>{selected.auth}</small></span></div>
             <a className="native-outline-button" href={selected.docs} target="_blank" rel="noreferrer"><Globe2 size={17} /> Official integration documentation <ArrowUpRight size={15} /></a>
-            <button className="native-black-button" onClick={() => startOAuth(selected)}><Plus size={17} /> Connect via OAuth</button>
-            <p className="native-inline-note">You are responsible for the bridge's permissions and trustworthiness. Pocket Harness validates the actual MCP handshake and tools/list response.</p>
+            {selected.url ? (
+              <button className="native-black-button" onClick={() => startOAuth(selected)} disabled={oauthStarting}>{oauthStarting ? <LoaderCircle className="spin" size={17} /> : <Plus size={17} />} {oauthStarting ? "Starting OAuth…" : "Connect via OAuth"}</button>
+            ) : (
+              <button className="native-black-button" onClick={() => setCustomOpen(true)}><Plus size={17} /> Add as custom connector</button>
+            )}
+            <p className="native-inline-note">You are responsible for the bridge&apos;s permissions and trustworthiness. Pocket Harness validates the actual MCP handshake and tools/list response.</p>
           </>
         )}
       </NativeSheet>
-      <NativeSheet open={false} title="Connecting via OAuth" onClose={() => setCustomOpen(false)}><p>Opening authorization URL...</p></NativeSheet>
-      <NativeSheet open={oauthExchanging} title="Complete OAuth" onClose={() => setCustomOpen(false)}><p>Exchange the authorization code for an access token.</p>
-        <label className="native-field"><span>Authorization code</span><textarea value={oauthCode} onChange={(event) => setOAuthCode(event.target.value)} placeholder="Paste the authorization code here" rows={4} /></label>
-        <button className="native-black-button" onClick={completeOAuth} disabled={oauthExchanging}>{oauthExchanging ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />} Complete OAuth</button>
+      <NativeSheet open={Boolean(oauthSession)} title="Complete OAuth" onClose={() => { if (!oauthExchanging) { setOAuthSession(null); setOAuthCode(""); } }}>
+        <p className="native-sheet-copy">A browser tab opened the authorization page for {oauthSession?.connector.name}. Approve access there, then paste the authorization code (or the full redirect URL) here to finish connecting. The access token is exchanged and stored encrypted on the server — it never passes through this form.</p>
+        {oauthSession && <a className="native-outline-button" href={oauthSession.authorizationUrl} target="_blank" rel="noreferrer">Reopen authorization page <ArrowUpRight size={15} /></a>}
+        <label className="native-field"><span>Authorization code</span><textarea value={oauthCode} onChange={(event) => setOAuthCode(event.target.value)} placeholder="Paste the authorization code or redirect URL here" rows={4} /></label>
+        <button className="native-black-button" onClick={completeOAuth} disabled={oauthExchanging || !oauthCode.trim()}>{oauthExchanging ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />} Complete OAuth</button>
       </NativeSheet>
       <CustomConnectorSheet open={customOpen} connector={null} preset={selected} onClose={() => setCustomOpen(false)} onSaved={async () => { props.onWorkspace(await parseApiResponse<typeof props.data>(await apiFetch("/api/bootstrap"))); setCustomOpen(false); setSelected(null); props.notify("Connector saved. Open Connectors to test discovery."); }} notify={props.notify} />
     </>
@@ -253,43 +303,38 @@ function CustomConnectorSheet({ open, connector, preset, onClose, onSaved, notif
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
-  const [oauthMode, setOAuthMode] = useState(false);
-  useEffect(() => {
-    if (open) {
-      setName(connector?.name ?? preset?.name ?? "");
-      setUrl(connector?.url ?? preset?.url ?? "");
-      // Use token from preset (DirectoryConnector url) or connector (hasToken), default empty
-      setToken(preset?.url ?? connector?.hasToken ? (connector?.keyHint ?? "") : "");
-      // OAuth mode if either preset or connector supports OAuth
-      setOAuthMode(!!(preset?.oauthSupported ?? connector?.hasToken ?? false));
-    }
-  }, [open, connector?.id, connector?.name, connector?.url, preset?.id, preset?.name, preset?.oauthSupported]);
-  
+  // Reset the form when a new editing session opens (render-phase adjustment,
+  // per React docs, instead of syncing props in an effect). The token field
+  // always starts empty: a saved token is never prefilled, and leaving it
+  // blank keeps the existing credential on edit.
+  const sessionKey = open ? `${connector?.id ?? `new:${preset?.id ?? "blank"}`}` : null;
+  const [activeSession, setActiveSession] = useState<string | null>(null);
+  if (sessionKey !== null && sessionKey !== activeSession) {
+    setActiveSession(sessionKey);
+    setName(connector?.name ?? preset?.name ?? "");
+    setUrl(connector?.url ?? preset?.url ?? "");
+    setToken("");
+  }
+
   const save = async () => {
     if (!name.trim() || !url.trim()) return; setBusy(true);
     try {
       await parseApiResponse(await apiFetch("/api/connectors", {
         method: connector ? "PATCH" : "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id: connector?.id, name, url, token: oauthMode ? "" : token, category: preset?.category ?? connector?.category ?? "Custom", description: preset?.description ?? connector?.description, oauthSupported: oauthMode }),
+        body: JSON.stringify({ id: connector?.id, name: name.trim(), url: url.trim(), token: token.trim(), category: preset?.category ?? connector?.category ?? "Custom", description: preset?.description ?? connector?.description }),
       }));
       onSaved();
     } catch (error) { notify(error instanceof Error ? error.message : "Could not save connector", true); }
     finally { setBusy(false); }
   };
-  
+
   return (
-    <NativeSheet open={open} title={connector ? "Edit custom connector" : oauthMode ? "OAuth-connected connector" : "Add custom MCP connector"} onClose={onClose}>
+    <NativeSheet open={open} title={connector ? "Edit custom connector" : "Add custom MCP connector"} onClose={onClose}>
       <label className="native-field"><span>Display name</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder="My GitHub MCP" /></label>
       <label className="native-field"><span>Streamable HTTP MCP endpoint</span><input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com/mcp" inputMode="url" /></label>
-      {oauthMode ? (
-        <label className="native-field"><span>Bearer token</span><input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Optional for keyless local servers" autoComplete="off" /></label>
-      ) : (
-        <label className="native-field"><span>Bearer token {connector?.hasToken && <small>Saved {connector.keyHint}; blank keeps it</small>}</span><input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Optional for keyless local servers" autoComplete="off" /></label>
-      )}
-      {oauthMode ? null : (
-        <div className="native-footnote"><CircleAlert size={17} /><p>The server must implement initialize and tools/list over JSON-RPC 2.0. Saving does not mark it connected; run Test & discover.</p></div>
-      )}
+      <label className="native-field"><span>Bearer token {connector?.hasToken && <small>Saved {connector.keyHint}; blank keeps it</small>}</span><input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Optional for keyless local servers" autoComplete="off" /></label>
+      <div className="native-footnote"><CircleAlert size={17} /><p>The server must implement initialize and tools/list over JSON-RPC 2.0. Saving does not mark it connected; run Test & discover. For OAuth providers, use Connect via OAuth in Browse connectors instead.</p></div>
       <button className="native-black-button" onClick={save} disabled={busy || !name.trim() || !url.trim()}>{busy ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />} Save connector</button>
     </NativeSheet>
   );

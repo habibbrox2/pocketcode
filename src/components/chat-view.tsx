@@ -128,13 +128,21 @@ function ApprovalDock({
   const [decisions, setDecisions] = useState<Record<string, "approved" | "rejected">>({});
   const [heard, setHeard] = useState("");
   const handled = useRef(false);
-  const speech = useSpeechRecognition();
+  const { listening, start: startSpeech, stop: stopSpeech } = useSpeechRecognition();
   const signature = actions.map((action) => action.id).join("|");
   const runId = actions[0]?.runId;
-  useEffect(() => { setDecisions({}); handled.current = false; setHeard(""); }, [signature]);
+  // Reset per-batch state when the pending action set changes (render-phase
+  // adjustment per React docs instead of an effect).
+  const [syncedSignature, setSyncedSignature] = useState(signature);
+  if (signature !== syncedSignature) {
+    setSyncedSignature(signature);
+    setDecisions({});
+    setHeard("");
+  }
+  useEffect(() => { handled.current = false; }, [signature]);
   useEffect(() => {
-    if (!preferences.voiceApproval || !actions.length || busy || handled.current || speech.listening) return;
-    speech.start({
+    if (!preferences.voiceApproval || !actions.length || busy || handled.current || listening) return;
+    startSpeech({
       language: preferences.voiceLanguage,
       continuous: true,
       onError: notify,
@@ -146,19 +154,19 @@ function ApprovalDock({
         const decision = ["approve", "approved", "yes", "confirm"].includes(command) ? "approved" as const : "rejected" as const;
         handled.current = true;
         const next = Object.fromEntries(actions.map((action) => [action.id, decision]));
-        setDecisions(next); speech.stop();
+        setDecisions(next); stopSpeech();
         notify(`Voice command heard: ${decision === "approved" ? "approve" : "reject"}. Continuing the run.`);
         onResolve(runId, next);
       },
     });
-  }, [preferences.voiceApproval, preferences.voiceLanguage, preferences.liveTranscript, signature, busy]);
+  }, [preferences.voiceApproval, preferences.voiceLanguage, preferences.liveTranscript, signature, busy, actions, notify, onResolve, runId, startSpeech, stopSpeech, listening]);
   if (!actions.length) return null;
   const complete = actions.every((action) => decisions[action.id]);
   const setAll = (decision: "approved" | "rejected") => setDecisions(Object.fromEntries(actions.map((action) => [action.id, decision])));
   return (
     <section className="approval-dock">
       <header><div><ShieldCheck size={18} /><span><strong>Human approval required</strong><small>{actions.length} mutation{actions.length === 1 ? "" : "s"} paused the exact model run</small></span></div><div className="approval-bulk"><button onClick={() => setAll("approved")}><CheckCheck size={14} /> Approve all</button><button onClick={() => setAll("rejected")}><X size={14} /> Reject all</button></div></header>
-      {preferences.voiceApproval && <div className="voice-approval-status"><Mic2 size={13} /><span>{speech.listening ? "Listening for “approve” or “reject”…" : "Voice approval is enabled"}</span>{heard && preferences.liveTranscript && <q>{heard}</q>}</div>}
+      {preferences.voiceApproval && <div className="voice-approval-status"><Mic2 size={13} /><span>{listening ? "Listening for “approve” or “reject”…" : "Voice approval is enabled"}</span>{heard && preferences.liveTranscript && <q>{heard}</q>}</div>}
       <div className="approval-list">
         {actions.map((action) => <article key={action.id} className={`approval-item decision-${decisions[action.id] ?? "none"}`}>
           <div className="approval-file"><div><ToolIcon name={action.toolName} /><span><strong>{action.toolName}</strong><small>{action.path}</small></span></div><div className="decision-buttons"><button className={decisions[action.id] === "approved" ? "approve active" : "approve"} onClick={() => setDecisions((current) => ({ ...current, [action.id]: "approved" }))}><Check size={14} /> Approve</button><button className={decisions[action.id] === "rejected" ? "reject active" : "reject"} onClick={() => setDecisions((current) => ({ ...current, [action.id]: "rejected" }))}><X size={14} /> Reject</button></div></div>
@@ -329,15 +337,26 @@ export function ChatView({
     }
   };
 
-  useEffect(() => {
+  // Keep the displayed model in sync when the provider/session default
+  // changes; a user-picked model survives re-renders because the key only
+  // changes with provider/model/session identity (render-phase adjustment).
+  const modelSyncKey = `${provider?.id ?? ""}|${provider?.model ?? ""}|${session.model ?? ""}`;
+  const [syncedModelKey, setSyncedModelKey] = useState(modelSyncKey);
+  if (modelSyncKey !== syncedModelKey) {
+    setSyncedModelKey(modelSyncKey);
     setModel(provider?.model ?? session.model ?? "");
-  }, [provider?.id, provider?.model, session.model]);
+  }
 
   const providerIdRef = useRef(provider?.id);
-  providerIdRef.current = provider?.id;
+  useEffect(() => { providerIdRef.current = provider?.id; }, [provider?.id]);
 
   // Close pickers when the provider changes so a stale model list can't be applied to it.
-  useEffect(() => { setOpenMenu(null); setModelQuery(""); }, [provider?.id]);
+  const [syncedProviderId, setSyncedProviderId] = useState(provider?.id);
+  if (provider?.id !== syncedProviderId) {
+    setSyncedProviderId(provider?.id);
+    setOpenMenu(null);
+    setModelQuery("");
+  }
 
   // Outside-click / Escape dismissal for the header picker menus.
   useEffect(() => {
@@ -534,7 +553,10 @@ export function ChatView({
   ) : (
     <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`}>
       <div className="message-avatar">{group.items[0].role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
-      <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : replyLabel}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div></div>
+      <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : replyLabel}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}>
+              {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
+              <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
+              <figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div></div>
     </article>
   ));
 })()}
@@ -546,14 +568,17 @@ export function ChatView({
         <div className={`composer ${busy ? "is-busy" : ""}`}>
           {attachmentMenu && <div className="attachment-menu"><button onClick={() => textInput.current?.click()}><FileUp size={17} /><span>Upload text</span></button><button onClick={() => photoInput.current?.click()}><ImagePlus size={17} /><span>Photos</span></button><button onClick={() => cameraInput.current?.click()}><Camera size={17} /><span>Camera</span></button><button onClick={() => setProjectPicker((value) => !value)}><Files size={17} /><span>Project file</span></button><button onClick={() => { setRecorderOpen(true); setAttachmentMenu(false); }}><Video size={17} /><span>Record video</span></button><button onClick={() => { onOpenScreen("connectors"); setAttachmentMenu(false); }}><Network size={17} /><span>Connectors</span></button><button onClick={() => onPreference({ webSearch: !preferences.webSearch })}><Globe2 size={17} /><span>Web search {preferences.webSearch ? "on" : "off"}</span></button><button onClick={() => onOpenScreen("memory")}><Bot size={17} /><span>Memory</span></button></div>}
           {projectPicker && <div className="attachment-project-picker">{project.files.map((file) => <button key={file.id} onClick={() => insertProjectFile(file.path)}><FileCode2 size={13} />{file.path}<Plus size={12} /></button>)}</div>}
-          {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}><img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} /><button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}{attachments.length > 1 && <button className="clear-attachments" onClick={() => setAttachments([])} aria-label="Clear all attachments">Clear all</button>}</div>}
+          {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}>
+            {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
+            <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
+            <button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}{attachments.length > 1 && <button className="clear-attachments" onClick={() => setAttachments([])} aria-label="Clear all attachments">Clear all</button>}</div>}
           {speech.listening && <div className="dictation-status"><span className="dictation-pulse"><Mic2 size={14} /></span><span>Listening… speak naturally{preferences.liveTranscript ? "; interim words appear above" : ""}</span><button onClick={speech.stop}><Square size={12} /> Stop</button></div>}
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />
           <div className="composer-model-label">{activeModel || "No model selected"}</div>
           <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
           }} placeholder={provider ? `Give ${provider.name} a grounded coding task…` : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
-          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button></div><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await fetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) }); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
+          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button></div><span className="composer-hint">SHIFT + ENTER FOR NEWLINE</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await parseApiResponse(await apiFetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) })); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
         </div>
         <p className="composer-disclaimer">Mutations always require approval. Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
       </div>}

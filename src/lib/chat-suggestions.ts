@@ -13,12 +13,12 @@ export type ChatSuggestion = {
 export const DEFAULT_SUGGESTIONS: readonly ChatSuggestion[] = [
   {
     label: "Audit approval flow",
-    prompt: "Audit src/domain/approval.ts and the tool registry. Explain any state-transition risks, then propose a focused fix if one is needed.",
+    prompt: "Audit the tool-approval flow in src/lib/agent.ts and the tool registry in src/lib/harness-tools.ts. Explain any state-transition risks, then propose a focused fix if one is needed.",
     source: "default",
   },
   {
     label: "Harden provider URLs",
-    prompt: "Inspect src/providers/messages.ts. Check endpoint normalization and credential handling, make a narrowly scoped improvement, and run the available checks.",
+    prompt: "Inspect src/lib/provider.ts and src/lib/url-security.ts. Check endpoint normalization and credential handling, make a narrowly scoped improvement, and run the available checks.",
     source: "default",
   },
   {

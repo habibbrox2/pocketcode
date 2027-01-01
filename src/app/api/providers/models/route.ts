@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { providers } from "@/db/schema";
-import { apiError } from "@/lib/http";
+import { apiError, readJsonBody } from "@/lib/http";
 import { fetchProviderModels } from "@/lib/provider-models";
 import { decryptSecret } from "@/lib/secrets";
 import type { ProviderProtocol } from "@/lib/types";
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: NextRequest) {
   let credential = "";
   try {
-    const body = (await request.json()) as {
+    const body = (await readJsonBody(request, 64000)) as {
       providerId?: string;
       protocol?: string;
       baseUrl?: string;

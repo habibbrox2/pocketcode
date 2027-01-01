@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { providers, sessions } from "@/db/schema";
-import { apiError, requiredString } from "@/lib/http";
+import { apiError, requiredString, readJsonBody } from "@/lib/http";
 import { getBootstrap } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +14,7 @@ export async function PATCH(request: NextRequest, context: Context) {
     const [session] = await db.select().from(sessions).where(eq(sessions.id, id)).limit(1);
     if (!session) throw new Error("Session not found.");
     if (session.status !== "idle") throw new Error("Finish or resolve the active run before changing session settings.");
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = (await readJsonBody(request, 256000)) as Record<string, unknown>;
     const values: Partial<typeof sessions.$inferInsert> = { updatedAt: new Date() };
     if (typeof body.title === "string") values.title = requiredString(body.title, "Title", 100);
     if (typeof body.systemPrompt === "string") {

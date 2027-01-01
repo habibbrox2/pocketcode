@@ -63,8 +63,13 @@ export function MoreScreen(props: ScreenProps) {
 
 export function AppScreen(props: ScreenProps) {
   const p = props.data.preferences;
-  const [nativeAvailable, setNativeAvailable] = useState(false);
-  useEffect(() => { setNativeAvailable(Capacitor.isNativePlatform()); }, []);
+  const [nativeAvailable] = useState(() => {
+    try {
+      return Capacitor.isNativePlatform();
+    } catch {
+      return false;
+    }
+  });
   return <><ScreenHeader title="App" onBack={props.onBack} /><div className="native-screen-scroll">
     <NativeSectionLabel>Startup and feedback</NativeSectionLabel>
     <NativeCard><NativeRow title="Haptic feedback" description="Vibrate on native navigation and approval actions" toggle={{ checked: p.haptics, onChange: (value) => props.onPreference({ haptics: value }) }} /><NativeRow title="Always full screen in chats and sessions" description="Hides the bottom tab bar. The More menu still opens every section." toggle={{ checked: p.fullScreen, onChange: (value) => props.onPreference({ fullScreen: value }) }} /></NativeCard>

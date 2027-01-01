@@ -30,8 +30,7 @@ jobs:
       - name: 🔎 Type check
         run: npm run typecheck
 
-      - name: 🧹 Lint (best-effort until pre-existing lint debt is cleared)
-        continue-on-error: true
+      - name: 🧹 Lint
         run: npm run lint
 
       - name: 🧪 Test
