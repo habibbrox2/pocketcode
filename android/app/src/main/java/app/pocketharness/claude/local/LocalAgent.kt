@@ -50,6 +50,15 @@ private val RESEARCH_TOOL_NAMES = setOf(
     "firecrawl_scrape", "weather", "giphy_search", "unsplash_search",
 )
 
+private val PUBLIC_API_TOOL_NAMES = setOf(
+    "public_api_catalog", "public_api_get", "openalex_search", "semantic_scholar_search",
+    "world_bank_data", "iss_position", "github_repo_search", "random_user", "dummyjson_products",
+    "geocode", "open_meteo_weather", "countries", "ip_lookup", "open_library_search",
+    "tvmaze_search", "music_search", "anime_search", "pokemon", "rick_and_morty",
+    "currency_convert", "crypto_prices", "cat_fact", "trivia_question", "dictionary_word",
+    "name_insights", "open_food_facts", "translate_text", "nasa_apod",
+)
+
 private val BASE_TOOLS: List<LocalProviderTool> = listOf(
     LocalProviderTool(
         "list_files",
@@ -379,6 +388,159 @@ private val SEARCH_API_TOOLS: List<LocalProviderTool> = listOf(
         "unsplash_search",
         "Search Unsplash photos (free tier access key required). Returns photo pages, direct image URLs, and photographer credits.",
         toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+)
+
+private val PUBLIC_API_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "public_api_catalog",
+        "Browse the live github.com/public-apis/public-apis catalog (1,400+ free APIs): search by keyword and/or category (e.g. 'Weather', 'Finance', 'Entertainment'). Returns API names, descriptions, homepages, and auth/CORS info. With no query it returns category counts. Use public_api_get to call any catalog entry that needs no key.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("category", toolProp("string")) }),
+    ),
+    LocalProviderTool(
+        "public_api_get",
+        "GET any public http(s) API URL at runtime and return the JSON (or text) response, capped. Use for public APIs not covered by a typed tool (find them via public_api_catalog). Private/loopback addresses are blocked.",
+        toolObjectSchema(buildJsonObject { put("url", toolProp("string")) }, listOf("url")),
+    ),
+    LocalProviderTool(
+        "openalex_search",
+        "Search OpenAlex scholarly works (no key): titles, years, citation counts, DOIs, and landing pages.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "semantic_scholar_search",
+        "Search Semantic Scholar papers (no key): titles, years, citation counts, authors, and abstracts.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "world_bank_data",
+        "World Bank development indicator for a country by ISO code (e.g. BD, USA, DEU), newest values first. indicator defaults to GDP (NY.GDP.MKTP.CD); try SP.POP.TOTL (population), NY.GDP.PCAP.CD (GDP per capita), SI.POV.DDAY (poverty headcount).",
+        toolObjectSchema(buildJsonObject { put("country", toolProp("string")); put("indicator", toolProp("string")) }, listOf("country")),
+    ),
+    LocalProviderTool(
+        "iss_position",
+        "Current International Space Station position (latitude, longitude, altitude, velocity, visibility) from wheretheiss.at. No key.",
+        toolObjectSchema(buildJsonObject { }),
+    ),
+    LocalProviderTool(
+        "github_repo_search",
+        "Search public GitHub repositories (unauthenticated API): names, descriptions, stars, languages, and URLs. Optional language filter.",
+        toolObjectSchema(buildJsonObject {
+            put("query", toolProp("string")); put("language", toolProp("string")); put("limit", toolProp("integer"))
+        }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "random_user",
+        "Generate random user profiles (randomuser.me, no key): name, username, age, email, country. count 1-10, optional nationality code (e.g. US, GB, DE).",
+        toolObjectSchema(buildJsonObject { put("count", toolProp("integer")); put("nat", toolProp("string")) }),
+    ),
+    LocalProviderTool(
+        "dummyjson_products",
+        "Search DummyJSON demo products (no key): titles, prices, categories, ratings, descriptions.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }),
+    ),
+    LocalProviderTool(
+        "geocode",
+        "Geocode a place name to coordinates (OpenStreetMap Nominatim, no key), or reverse-geocode latitude/longitude to a place name. Provide query, or latitude+longitude.",
+        toolObjectSchema(buildJsonObject {
+            put("query", toolProp("string")); put("latitude", toolProp("number")); put("longitude", toolProp("number")); put("limit", toolProp("integer"))
+        }),
+    ),
+    LocalProviderTool(
+        "open_meteo_weather",
+        "Current weather and daily forecast from Open-Meteo (no key) by city name, or by latitude/longitude: temperature, feels-like, humidity, wind, condition, today's high/low, sunrise/sunset.",
+        toolObjectSchema(buildJsonObject {
+            put("city", toolProp("string")); put("latitude", toolProp("number")); put("longitude", toolProp("number"))
+        }),
+    ),
+    LocalProviderTool(
+        "countries",
+        "Country facts from REST Countries (no key): common/official name, capital, region, population, languages, currencies. Fuzzy name search.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "ip_lookup",
+        "Geolocate an IP address (ipapi.co, no key): city, region, country, organisation, timezone, coordinates. Omit ip for the caller's own IP as seen by the service.",
+        toolObjectSchema(buildJsonObject { put("ip", toolProp("string")) }),
+    ),
+    LocalProviderTool(
+        "open_library_search",
+        "Search Open Library books (no key): titles, authors, first publish year, edition counts, and book pages.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "tvmaze_search",
+        "Search TV shows on TVMaze (no key): names, premiere years, ratings, genres, summaries, and pages.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "music_search",
+        "Search music tracks on Deezer (no key): track titles, artists, albums, and durations.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "anime_search",
+        "Search anime on MyAnimeList via Jikan (no key): titles, scores, years, episode counts, synopses, and pages.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "pokemon",
+        "Look up a Pokémon by name or id (PokéAPI, no key): types, abilities, base stats, height and weight.",
+        toolObjectSchema(buildJsonObject { put("name", toolProp("string")) }, listOf("name")),
+    ),
+    LocalProviderTool(
+        "rick_and_morty",
+        "Search Rick and Morty characters (no key): names, status, species, origin, current location, episode counts.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "currency_convert",
+        "Convert an amount between currencies with live rates (open.er-api.com, no key). from defaults to USD, to defaults to EUR, amount defaults to 1.",
+        toolObjectSchema(buildJsonObject {
+            put("from", toolProp("string")); put("to", toolProp("string")); put("amount", toolProp("number"))
+        }),
+    ),
+    LocalProviderTool(
+        "crypto_prices",
+        "Crypto prices from CoinPaprika (no key): top coins by market cap in USD with 24h change, or filter by symbol (e.g. BTC, ETH).",
+        toolObjectSchema(buildJsonObject { put("symbol", toolProp("string")) }),
+    ),
+    LocalProviderTool(
+        "cat_fact",
+        "A random cat fact (catfact.ninja, no key).",
+        toolObjectSchema(buildJsonObject { }),
+    ),
+    LocalProviderTool(
+        "trivia_question",
+        "Random trivia questions from Open Trivia DB (no key): question, multiple-choice options, and the correct answer. amount 1-5, optional difficulty easy|medium|hard.",
+        toolObjectSchema(buildJsonObject { put("amount", toolProp("integer")); put("difficulty", toolProp("string")) }),
+    ),
+    LocalProviderTool(
+        "dictionary_word",
+        "English dictionary definitions for a word (dictionaryapi.dev, no key): phonetics, parts of speech, and definitions.",
+        toolObjectSchema(buildJsonObject { put("word", toolProp("string")) }, listOf("word")),
+    ),
+    LocalProviderTool(
+        "name_insights",
+        "Insights about a first name (agify + genderize + nationalize, no keys): estimated average age, likely gender with probability, and top nationalities.",
+        toolObjectSchema(buildJsonObject { put("name", toolProp("string")) }, listOf("name")),
+    ),
+    LocalProviderTool(
+        "open_food_facts",
+        "Search Open Food Facts products (no key): product names, brands, and Nutri-Score grades.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")); put("limit", toolProp("integer")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "translate_text",
+        "Translate text with MyMemory (no key, daily quota). from defaults to en, to defaults to es; language codes like en, es, fr, bn, de.",
+        toolObjectSchema(buildJsonObject {
+            put("text", toolProp("string")); put("from", toolProp("string")); put("to", toolProp("string"))
+        }, listOf("text")),
+    ),
+    LocalProviderTool(
+        "nasa_apod",
+        "NASA Astronomy Picture of the Day (public DEMO_KEY): title, date, explanation, and media URL. Optional date in YYYY-MM-DD.",
+        toolObjectSchema(buildJsonObject { put("date", toolProp("string")) }),
     ),
 )
 
@@ -832,6 +994,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         val dataToolList = if (!directChat && preferences.bool("dataTools", true)) DATA_TOOLS else emptyList()
         val researchToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("webSearch", false) && toolAccess != "on_demand") RESEARCH_TOOLS else emptyList()
+        val publicApiToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("webSearch", false) && toolAccess != "on_demand") PUBLIC_API_TOOLS else emptyList()
         val searxngToolList = if (researchToolList.isNotEmpty() && preferences.str("searxngUrl").isNotBlank()) SEARXNG_TOOLS else emptyList()
         val searchApiToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("searchApiTools", false) && toolAccess != "on_demand") {
             SEARCH_API_TOOLS.filter { tool ->
@@ -843,7 +1006,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         val sqlToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("sqlTools", false) && preferences.str("sqlConnectionString").isNotBlank()) SQL_TOOLS else emptyList()
         val voiceToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("voiceTools", false) && (preferences.str("elevenLabsApiKey").isNotBlank() || preferences.str("cartesiaApiKey").isNotBlank())) VOICE_MUTATION_TOOLS else emptyList()
-        val tools = if (directChat) emptyList() else fileTools + dataToolList + webToolList + exaToolList + researchToolList + searxngToolList + searchApiToolList + mediaToolList + sqlToolList + voiceToolList + connectorTools
+        val tools = if (directChat) emptyList() else fileTools + dataToolList + webToolList + exaToolList + researchToolList + publicApiToolList + searxngToolList + searchApiToolList + mediaToolList + sqlToolList + voiceToolList + connectorTools
         val pendingRecovery = state["pendingResults"] as? JsonArray
         if (pendingRecovery != null && pendingRecovery.isNotEmpty()) {
             state["messages"] = appendToolResults(connection.protocol, state["messages"] as JsonArray, pendingRecovery)
@@ -997,6 +1160,8 @@ class LocalAgentEngine(private val store: LocalStore) {
                         )
                     } else if (call.name in RESEARCH_TOOL_NAMES) {
                         executeResearchTool(call.name, call.input, preferences)
+                    } else if (call.name in PUBLIC_API_TOOL_NAMES) {
+                        executePublicApiTool(call.name, call.input)
                     } else if (call.name in DATA_TOOL_NAMES) {
                         executeDataTool(session.str("projectId"), call.name, call.input)
                     } else if (call.name in MEDIA_READ_TOOL_NAMES) {
@@ -2903,6 +3068,636 @@ class LocalAgentEngine(private val store: LocalStore) {
         if (bytes.isEmpty()) throw IllegalStateException("Speech provider returned no audio.")
         upsertBinaryFile(projectId, path, Base64.encodeToString(bytes, Base64.NO_WRAP))
         return "Generated speech audio saved to $path ($provider, ${bytes.size} bytes). Open it in the Files tab to play/download."
+    }
+
+    // ------------------------------------------------------------------
+    // Runtime public-API pack (parity with public-api-tools.ts): live
+    // public-apis catalog, generic API GET, curated no-key API tools.
+    // ------------------------------------------------------------------
+
+    private data class PublicApiEntryLocal(
+        val title: String, val url: String, val description: String,
+        val auth: String, val https: String, val cors: String, val category: String,
+    )
+
+    private fun parsePublicApiCatalogLocal(markdown: String): List<PublicApiEntryLocal> {
+        val entries = mutableListOf<PublicApiEntryLocal>()
+        var category = ""
+        val linkPattern = Regex("^\\[([^\\]]+)\\]\\(([^)\\s]+)\\)$")
+        val headingPattern = Regex("^###\\s+(.+?)\\s*$")
+        val countSuffix = Regex("\\s*\\(\\d+\\)\\s*$")
+        for (line in markdown.split("\n")) {
+            val heading = headingPattern.find(line)
+            if (heading != null) {
+                category = heading.groupValues[1].replace(countSuffix, "").trim()
+                continue
+            }
+            if (!line.startsWith("|")) continue
+            val cells = line.split("|").map { it.trim() }
+            if (cells.size < 4) continue
+            val link = linkPattern.find(cells[1]) ?: continue
+            val standard = cells.size >= 7
+            entries.add(
+                PublicApiEntryLocal(
+                    title = link.groupValues[1].trim(),
+                    url = link.groupValues[2].trim(),
+                    description = cells[2],
+                    auth = if (standard) cells[3] else "",
+                    https = if (standard) cells[4] else "",
+                    cors = if (standard) cells[5] else "",
+                    category = category,
+                )
+            )
+        }
+        return entries
+    }
+
+    private fun searchPublicApiCatalogLocal(entries: List<PublicApiEntryLocal>, query: String, category: String): List<PublicApiEntryLocal> {
+        val terms = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val wanted = category.trim().lowercase()
+        val scored = mutableListOf<Pair<PublicApiEntryLocal, Int>>()
+        for (entry in entries) {
+            if (wanted.isNotEmpty() && !entry.category.lowercase().contains(wanted)) continue
+            if (terms.isEmpty()) {
+                scored.add(entry to 0)
+                continue
+            }
+            val haystack = (entry.title + " " + entry.description + " " + entry.category).lowercase()
+            var score = 0
+            var matched = true
+            for (term in terms) {
+                if (!haystack.contains(term)) { matched = false; break }
+                score += if (entry.title.lowercase().contains(term)) 3 else 1
+            }
+            if (matched) scored.add(entry to score)
+        }
+        return scored.sortedByDescending { it.second }.take(25).map { it.first }
+    }
+
+    private fun formatTrackDuration(totalSeconds: Int): String {
+        val minutes = totalSeconds / 60
+        val seconds = totalSeconds % 60
+        return minutes.toString() + ":" + seconds.toString().padStart(2, '0')
+    }
+
+    private fun executePublicApiTool(name: String, input: JsonObject): String {
+        if (name == "public_api_catalog") {
+            val page = fetchRemoteLocal("https://raw.githubusercontent.com/public-apis/public-apis/master/README.md")
+            val entries = parsePublicApiCatalogLocal(page.text)
+            if (entries.isEmpty()) throw IllegalStateException("The public-apis catalog returned no entries (upstream format may have changed).")
+            val query = input.str("query").trim()
+            val category = input.str("category").trim()
+            if (query.isEmpty() && category.isEmpty()) {
+                val counts = entries.groupBy { it.category.ifEmpty { "Uncategorized" } }
+                val lines = counts.entries.sortedByDescending { it.value.size }.map { (cat, list) -> "- $cat: ${list.size}" }
+                return "Public APIs catalog: ${entries.size} APIs in ${counts.size} categories (fetched live from github.com/public-apis/public-apis).\n\nCategories:\n" +
+                    lines.joinToString("\n") +
+                    "\n\nCall again with query and/or category to list APIs, then public_api_get to call a no-key endpoint."
+            }
+            val matches = searchPublicApiCatalogLocal(entries, query, category)
+            if (matches.isEmpty()) return "No public APIs matched query=\"$query\" category=\"$category\". Try broader terms."
+            return "Public API catalog matches (${matches.size}):\n\n" + matches.joinToString("\n\n") { entry ->
+                val meta = listOf(
+                    if (entry.auth.isNotEmpty() && entry.auth != "No") "Auth: ${entry.auth}" else "",
+                    if (entry.https.isNotEmpty()) "HTTPS: ${entry.https}" else "",
+                    if (entry.cors.isNotEmpty()) "CORS: ${entry.cors}" else "",
+                ).filter { it.isNotEmpty() }.joinToString("; ")
+                entry.title + " [" + entry.category.ifEmpty { "Uncategorized" } + "] — " + entry.description + "\n" + entry.url +
+                    if (meta.isNotEmpty()) "\n" + meta else ""
+            }
+        }
+
+        if (name == "public_api_get") {
+            val url = input.str("url").trim()
+            if (url.isEmpty()) throw IllegalArgumentException("public_api_get requires a url.")
+            val page = fetchRemoteLocal(url)
+            val parsed = try {
+                localJson.parseToJsonElement(page.text)
+            } catch (error: Exception) {
+                null
+            }
+            return if (parsed != null) {
+                "URL: ${page.finalUrl}\n\n" + parsed.toString().take(12_000)
+            } else {
+                "URL: ${page.finalUrl}\nContent-Type: ${page.contentType}\n\n" + page.text.take(12_000)
+            }
+        }
+
+        if (name == "openalex_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("openalex_search requires a query.")
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.openalex.org/works?search=" + encodeComponentLocal(query) + "&per-page=" + limit))
+            val results = elementArrayLocal(parsed["results"]).map { elementObjectLocal(it) }
+            if (results.isEmpty()) return "OpenAlex found no works for \"$query\"."
+            return results.mapIndexed { i, work ->
+                val landing = elementObjectLocal(work["primary_location"]).str("landing_page_url").ifEmpty { work.str("id") }
+                val doi = work.str("doi").removePrefix("https://doi.org/").removePrefix("http://doi.org/")
+                val meta = listOf(work.str("publication_year"), if (work.str("cited_by_count").isNotEmpty()) work.str("cited_by_count") + " citations" else "", if (doi.isNotEmpty()) "doi:$doi" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+                (i + 1).toString() + ". " + work.str("display_name") + "\n" + landing + if (meta.isNotEmpty()) "\n" + meta else ""
+            }.joinToString("\n\n")
+        }
+
+        if (name == "semantic_scholar_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("semantic_scholar_search requires a query.")
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val fields = "title,year,abstract,url,citationCount,authors"
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.semanticscholar.org/graph/v1/paper/search?query=" + encodeComponentLocal(query) + "&limit=" + limit + "&fields=" + fields))
+            val results = elementArrayLocal(parsed["data"]).map { elementObjectLocal(it) }
+            if (results.isEmpty()) return "Semantic Scholar found no papers for \"$query\"."
+            return results.mapIndexed { i, paper ->
+                val authors = elementArrayLocal(paper["authors"]).map { elementObjectLocal(it).str("name") }.filter { it.isNotEmpty() }.take(3).joinToString(", ")
+                val meta = listOf(paper.str("year"), if (paper.str("citationCount").isNotEmpty()) paper.str("citationCount") + " citations" else "", authors).filter { it.isNotEmpty() }.joinToString(" · ")
+                var block = (i + 1).toString() + ". " + paper.str("title") + "\n" + paper.str("url")
+                if (meta.isNotEmpty()) block += "\n" + meta
+                val abstract = paper.str("abstract").trim()
+                if (abstract.isNotEmpty()) block += "\n" + abstract.take(400)
+                block
+            }.joinToString("\n\n")
+        }
+
+        if (name == "world_bank_data") {
+            val country = input.str("country").trim().uppercase()
+            if (!Regex("^[A-Z]{2,3}$").matches(country)) throw IllegalArgumentException("world_bank_data requires a 2-3 letter country code like BD or USA.")
+            val indicator = input.str("indicator").trim().ifEmpty { "NY.GDP.MKTP.CD" }
+            val parsed = fetchJsonLocal("https://api.worldbank.org/v2/country/" + encodeComponentLocal(country) + "/indicator/" + encodeComponentLocal(indicator) + "?format=json&per_page=10")
+            val rows = ((parsed as? JsonArray)?.getOrNull(1) as? JsonArray)?.map { elementObjectLocal(it) }
+                ?.filter { elementStringLocal(it["value"]).isNotEmpty() } ?: emptyList()
+            if (rows.isEmpty()) throw IllegalStateException("World Bank returned no data for $country / $indicator. Check the country code and indicator.")
+            val first = rows[0]
+            val lines = mutableListOf<String>()
+            lines.add(elementObjectLocal(first["country"]).str("value").ifEmpty { country } + " — " + elementObjectLocal(first["indicator"]).str("value").ifEmpty { indicator })
+            for (row in rows.take(10)) {
+                val value = elementDoubleLocal(row["value"])
+                val valueText = if (value != null) String.format(java.util.Locale.US, "%,.2f", value) else elementStringLocal(row["value"])
+                lines.add(row.str("date") + ": " + valueText)
+            }
+            return lines.joinToString("\n")
+        }
+
+        if (name == "iss_position") {
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.wheretheiss.at/v1/satellites/25544"))
+            val lines = mutableListOf<String>()
+            lines.add("ISS (NORAD 25544)" + if (parsed.str("visibility").isNotEmpty()) " — " + parsed.str("visibility") else "")
+            lines.add("Latitude: " + parsed.str("latitude") + ", Longitude: " + parsed.str("longitude"))
+            lines.add("Altitude: " + parsed.str("altitude") + " km · Velocity: " + parsed.str("velocity") + " km/h")
+            if (parsed.str("footprint").isNotEmpty()) lines.add("Footprint: " + parsed.str("footprint") + " km")
+            return lines.joinToString("\n")
+        }
+
+        if (name == "github_repo_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("github_repo_search requires a query.")
+            val language = input.str("language").trim()
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val fullQuery = if (language.isNotEmpty()) query + " language:" + language else query
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.github.com/search/repositories?q=" + encodeComponentLocal(fullQuery) + "&sort=stars&order=desc&per_page=" + limit))
+            val items = elementArrayLocal(parsed["items"]).map { elementObjectLocal(it) }
+            if (items.isEmpty()) return "GitHub found no repositories for \"$query\"."
+            return items.mapIndexed { i, repo ->
+                val meta = listOf(
+                    if (repo.str("stargazers_count").isNotEmpty()) "★" + repo.str("stargazers_count") else "",
+                    repo.str("language"),
+                    if (repo.bool("fork")) "fork" else "",
+                ).filter { it.isNotEmpty() }.joinToString(" · ")
+                var block = (i + 1).toString() + ". " + repo.str("full_name") + "\n" + repo.str("html_url")
+                if (meta.isNotEmpty()) block += "\n" + meta
+                if (repo.str("description").isNotEmpty()) block += "\n" + repo.str("description")
+                block
+            }.joinToString("\n\n")
+        }
+
+        if (name == "random_user") {
+            val count = intInputLocal(input, "count", 1, 1, 10)
+            val nat = input.str("nat").trim().uppercase()
+            val suffix = if (Regex("^[A-Z]{2}$").matches(nat)) "&nat=" + nat else ""
+            val parsed = elementObjectLocal(fetchJsonLocal("https://randomuser.me/api/?results=" + count + suffix))
+            val users = elementArrayLocal(parsed["results"]).map { elementObjectLocal(it) }
+            if (users.isEmpty()) return "randomuser.me returned no users."
+            return users.mapIndexed { i, user ->
+                val nameObj = elementObjectLocal(user["name"])
+                val fullName = listOf(nameObj.str("first"), nameObj.str("last")).filter { it.isNotEmpty() }.joinToString(" ")
+                val age = elementObjectLocal(user["dob"]).str("age")
+                var block = (i + 1).toString() + ". " + fullName + " (@" + elementObjectLocal(user["login"]).str("username") + ")"
+                if (age.isNotEmpty()) block += " — age " + age
+                block += "\n" + user.str("email")
+                val countryName = elementObjectLocal(user["location"]).str("country")
+                if (countryName.isNotEmpty()) block += " · " + countryName
+                block
+            }.joinToString("\n\n")
+        }
+
+        if (name == "dummyjson_products") {
+            val query = input.str("query").trim()
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val endpoint = if (query.isNotEmpty()) "https://dummyjson.com/products/search?q=" + encodeComponentLocal(query) + "&limit=" + limit else "https://dummyjson.com/products?limit=" + limit
+            val parsed = elementObjectLocal(fetchJsonLocal(endpoint))
+            val products = elementArrayLocal(parsed["products"]).map { elementObjectLocal(it) }
+            if (products.isEmpty()) return "DummyJSON found no products" + if (query.isNotEmpty()) " for \"$query\"." else "."
+            return products.mapIndexed { i, p ->
+                var text = (i + 1).toString() + ". " + p.str("title") + " — $" + p.str("price") + " (" + p.str("category")
+                if (p.str("rating").isNotEmpty()) text += ", ★" + p.str("rating")
+                text += ")\n" + p.str("description").take(200)
+                text
+            }.joinToString("\n\n")
+        }
+
+        if (name == "geocode") {
+            val latitude = (input["latitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+            val longitude = (input["longitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+            if (latitude != null && longitude != null) {
+                val parsed = elementObjectLocal(fetchJsonLocal("https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=" + latitude + "&lon=" + longitude + "&zoom=14"))
+                return latitude.toString() + ", " + longitude.toString() + " → " + parsed.str("display_name").ifEmpty { "unknown place" }
+            }
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("geocode requires a query, or latitude+longitude for reverse lookup.")
+            val limit = intInputLocal(input, "limit", 5, 1, 10)
+            val parsed = fetchJsonLocal("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=" + limit + "&q=" + encodeComponentLocal(query))
+            val places = elementArrayLocal(parsed).map { elementObjectLocal(it) }
+            if (places.isEmpty()) return "No places matched \"$query\"."
+            return places.mapIndexed { i, p ->
+                var text = (i + 1).toString() + ". " + p.str("display_name") + "\n" + p.str("lat") + ", " + p.str("lon")
+                if (p.str("type").isNotEmpty()) text += " · " + p.str("type")
+                text
+            }.joinToString("\n\n")
+        }
+
+        if (name == "open_meteo_weather") {
+            var latitude = (input["latitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+            var longitude = (input["longitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+            var placeLabel = ""
+            if (latitude == null || longitude == null) {
+                val city = input.str("city").trim()
+                if (city.isEmpty()) throw IllegalArgumentException("open_meteo_weather requires a city, or latitude+longitude.")
+                val geo = elementObjectLocal(fetchJsonLocal("https://geocoding-api.open-meteo.com/v1/search?name=" + encodeComponentLocal(city) + "&count=1"))
+                val hit = elementArrayLocal(geo["results"]).map { elementObjectLocal(it) }.firstOrNull()
+                    ?: throw IllegalStateException("Open-Meteo geocoding found no place for \"$city\".")
+                latitude = elementDoubleLocal(hit["latitude"])
+                longitude = elementDoubleLocal(hit["longitude"])
+                placeLabel = listOf(hit.str("name"), hit.str("country")).filter { it.isNotEmpty() }.joinToString(", ")
+                if (latitude == null || longitude == null) throw IllegalStateException("Open-Meteo geocoding returned no coordinates for \"$city\".")
+            }
+            val weatherLabels = mapOf(
+                0 to "clear sky", 1 to "mainly clear", 2 to "partly cloudy", 3 to "overcast",
+                45 to "fog", 48 to "depositing rime fog", 51 to "light drizzle", 53 to "drizzle", 55 to "dense drizzle",
+                61 to "light rain", 63 to "rain", 65 to "heavy rain", 71 to "light snow", 73 to "snow", 75 to "heavy snow",
+                80 to "light showers", 81 to "showers", 82 to "violent showers", 95 to "thunderstorm",
+            )
+            val parsed = elementObjectLocal(fetchJsonLocal(
+                "https://api.open-meteo.com/v1/forecast?latitude=" + latitude + "&longitude=" + longitude +
+                    "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m" +
+                    "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max" +
+                    "&timezone=auto&forecast_days=4"
+            ))
+            val current = elementObjectLocal(parsed["current"])
+            val daily = elementObjectLocal(parsed["daily"])
+            val code = elementDoubleLocal(current["weather_code"])?.toInt()
+            val lines = mutableListOf<String>()
+            val headerPlace = if (placeLabel.isNotEmpty()) " in " + placeLabel else " for " + latitude + ", " + longitude
+            val tzSuffix = if (parsed.str("timezone").isNotEmpty()) " (" + parsed.str("timezone") + ")" else ""
+            lines.add("Weather" + headerPlace + tzSuffix)
+            val condition = if (code != null) weatherLabels[code] ?: ("weather code " + code) else ""
+            lines.add(
+                "Now: " + current.str("temperature_2m") + "°C (feels like " + current.str("apparent_temperature") + "°C)" +
+                    if (condition.isNotEmpty()) ", " + condition else "" +
+                    " · humidity " + current.str("relative_humidity_2m") + "% · wind " + current.str("wind_speed_10m") + " km/h"
+            )
+            val days = elementArrayLocal(daily["time"]).map { elementStringLocal(it) }
+            val maxes = elementArrayLocal(daily["temperature_2m_max"]).map { elementStringLocal(it) }
+            val mins = elementArrayLocal(daily["temperature_2m_min"]).map { elementStringLocal(it) }
+            val sunrises = elementArrayLocal(daily["sunrise"]).map { elementStringLocal(it) }
+            val sunsets = elementArrayLocal(daily["sunset"]).map { elementStringLocal(it) }
+            val precip = elementArrayLocal(daily["precipitation_probability_max"]).map { elementStringLocal(it) }
+            for (i in 0 until minOf(4, days.size)) {
+                val parts = mutableListOf(days[i], mins.getOrElse(i) { "" } + "–" + maxes.getOrElse(i) { "" } + "°C")
+                if (precip.getOrElse(i) { "" }.isNotEmpty()) parts.add("rain " + precip[i] + "%")
+                if (i == 0) {
+                    if (sunrises.isNotEmpty()) parts.add("sunrise " + sunrises[0].takeLast(5))
+                    if (sunsets.isNotEmpty()) parts.add("sunset " + sunsets[0].takeLast(5))
+                }
+                lines.add(parts.joinToString(" · "))
+            }
+            return lines.joinToString("\n")
+        }
+
+        if (name == "countries") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("countries requires a query.")
+            val parsed = try {
+                fetchJsonLocal("https://restcountries.com/v3.1/name/" + encodeComponentLocal(query) + "?fields=name,capital,region,subregion,population,languages,currencies,cca3")
+            } catch (error: Exception) {
+                throw IllegalArgumentException("No country found for \"$query\". Try the common name or ISO code.")
+            }
+            val list = elementArrayLocal(parsed).map { elementObjectLocal(it) }
+            if (list.isEmpty()) return "No country found for \"$query\"."
+            return list.take(3).joinToString("\n\n") { c ->
+                val nameObj = elementObjectLocal(c["name"])
+                val languages = elementObjectLocal(c["languages"]).values.map { elementStringLocal(it) }.filter { it.isNotEmpty() }.joinToString(", ")
+                val currencies = elementObjectLocal(c["currencies"]).entries.joinToString(", ") { (code, v) ->
+                    val currencyName = elementObjectLocal(v).str("name").ifEmpty { code }
+                    currencyName + " (" + code + ")"
+                }
+                val population = elementDoubleLocal(c["population"])
+                val parts = mutableListOf<String>()
+                parts.add(nameObj.str("common") + " (" + c.str("cca3") + ") — " + nameObj.str("official"))
+                val capital = elementArrayLocal(c["capital"]).map { elementStringLocal(it) }.joinToString(", ")
+                val region = listOf(c.str("region"), c.str("subregion")).filter { it.isNotEmpty() }.joinToString(" / ")
+                parts.add("Capital: " + capital.ifEmpty { "n/a" } + " · " + region)
+                if (population != null) parts.add("Population: " + String.format(java.util.Locale.US, "%,d", population.toLong()))
+                if (languages.isNotEmpty()) parts.add("Languages: " + languages)
+                if (currencies.isNotEmpty()) parts.add("Currencies: " + currencies)
+                parts.joinToString("\n")
+            }
+        }
+
+        if (name == "ip_lookup") {
+            val ip = input.str("ip").trim()
+            val parsed = elementObjectLocal(fetchJsonLocal("https://ipapi.co/" + encodeComponentLocal(ip) + "/json/"))
+            if (parsed.bool("error") || parsed.str("reason").isNotEmpty()) {
+                throw IllegalStateException("ipapi.co could not look up \"" + ip.ifEmpty { "this address" } + "\": " + parsed.str("reason").ifEmpty { "unknown error" })
+            }
+            val lines = mutableListOf<String>()
+            val place = listOf(parsed.str("city"), parsed.str("region"), parsed.str("country_name")).filter { it.isNotEmpty() }.joinToString(", ")
+            lines.add(parsed.str("ip") + if (place.isNotEmpty()) " — " + place else "")
+            if (parsed.str("org").isNotEmpty()) lines.add("Organisation: " + parsed.str("org"))
+            if (parsed.str("timezone").isNotEmpty()) lines.add("Timezone: " + parsed.str("timezone"))
+            if (parsed.str("latitude").isNotEmpty()) lines.add("Coordinates: " + parsed.str("latitude") + ", " + parsed.str("longitude"))
+            return lines.joinToString("\n")
+        }
+
+        if (name == "open_library_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("open_library_search requires a query.")
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://openlibrary.org/search.json?q=" + encodeComponentLocal(query) + "&limit=" + limit + "&fields=key,title,author_name,first_publish_year,edition_count"))
+            val docs = elementArrayLocal(parsed["docs"]).map { elementObjectLocal(it) }
+            if (docs.isEmpty()) return "Open Library found no books for \"$query\"."
+            return docs.mapIndexed { i, d ->
+                val authors = elementArrayLocal(d["author_name"]).map { elementStringLocal(it) }.filter { it.isNotEmpty() }.take(3).joinToString(", ")
+                val meta = listOf(authors, d.str("first_publish_year"), if (d.str("edition_count").isNotEmpty()) d.str("edition_count") + " editions" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+                (i + 1).toString() + ". " + d.str("title") + "\nhttps://openlibrary.org" + d.str("key") + if (meta.isNotEmpty()) "\n" + meta else ""
+            }.joinToString("\n\n")
+        }
+
+        if (name == "tvmaze_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("tvmaze_search requires a query.")
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val parsed = fetchJsonLocal("https://api.tvmaze.com/search/shows?q=" + encodeComponentLocal(query))
+            val hits = elementArrayLocal(parsed).map { elementObjectLocal(it) }.take(limit)
+            if (hits.isEmpty()) return "TVMaze found no shows for \"$query\"."
+            return hits.mapIndexed { i, hit ->
+                val show = elementObjectLocal(hit["show"])
+                val meta = listOf(
+                    show.str("premiered").take(4),
+                    if (elementObjectLocal(show["rating"]).str("average").isNotEmpty()) "★" + elementObjectLocal(show["rating"]).str("average") else "",
+                    elementArrayLocal(show["genres"]).map { elementStringLocal(it) }.joinToString(", "),
+                ).filter { it.isNotEmpty() }.joinToString(" · ")
+                val summary = decodeHtmlText(show.str("summary")).take(300)
+                var block = (i + 1).toString() + ". " + show.str("name") + "\n" + show.str("url")
+                if (meta.isNotEmpty()) block += "\n" + meta
+                if (summary.isNotEmpty()) block += "\n" + summary
+                block
+            }.joinToString("\n\n")
+        }
+
+        if (name == "music_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("music_search requires a query.")
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.deezer.com/search?q=" + encodeComponentLocal(query) + "&limit=" + limit))
+            val tracks = elementArrayLocal(parsed["data"]).map { elementObjectLocal(it) }
+            if (tracks.isEmpty()) return "Deezer found no tracks for \"$query\"."
+            return tracks.mapIndexed { i, t ->
+                val duration = elementDoubleLocal(t["duration"])?.toInt()
+                (i + 1).toString() + ". " + t.str("title") + " — " + elementObjectLocal(t["artist"]).str("name") +
+                    "\nAlbum: " + elementObjectLocal(t["album"]).str("title") +
+                    if (duration != null) " · " + formatTrackDuration(duration) else ""
+            }.joinToString("\n\n")
+        }
+
+        if (name == "anime_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("anime_search requires a query.")
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.jikan.moe/v4/anime?q=" + encodeComponentLocal(query) + "&limit=" + limit))
+            val items = elementArrayLocal(parsed["data"]).map { elementObjectLocal(it) }
+            if (items.isEmpty()) return "Jikan found no anime for \"$query\"."
+            return items.mapIndexed { i, a ->
+                val title = a.str("title_english").ifEmpty { a.str("title") }
+                val meta = listOf(
+                    if (a.str("score").isNotEmpty()) "★" + a.str("score") else "",
+                    a.str("year"),
+                    if (a.str("episodes").isNotEmpty()) a.str("episodes") + " eps" else "",
+                ).filter { it.isNotEmpty() }.joinToString(" · ")
+                var block = (i + 1).toString() + ". " + title + "\n" + a.str("url")
+                if (meta.isNotEmpty()) block += "\n" + meta
+                if (a.str("synopsis").isNotEmpty()) block += "\n" + a.str("synopsis").take(300)
+                block
+            }.joinToString("\n\n")
+        }
+
+        if (name == "pokemon") {
+            val raw = input.str("name").trim().lowercase()
+            if (!Regex("^[a-z0-9][a-z0-9-]*$").matches(raw)) throw IllegalArgumentException("pokemon requires a Pokémon name (letters, hyphens) or numeric id.")
+            val parsed = elementObjectLocal(fetchJsonLocal("https://pokeapi.co/api/v2/pokemon/" + encodeComponentLocal(raw)))
+            val types = elementArrayLocal(parsed["types"]).map { elementObjectLocal(elementObjectLocal(it)["type"]).str("name") }.filter { it.isNotEmpty() }.joinToString(", ")
+            val abilities = elementArrayLocal(parsed["abilities"]).map { ability ->
+                val rec = elementObjectLocal(ability)
+                elementObjectLocal(rec["ability"]).str("name") + if (rec.bool("is_hidden")) " (hidden)" else ""
+            }.filter { it.isNotEmpty() }.joinToString(", ")
+            val stats = elementArrayLocal(parsed["stats"]).map { stat ->
+                val rec = elementObjectLocal(stat)
+                elementObjectLocal(rec["stat"]).str("name") + " " + rec.str("base_stat")
+            }.filter { it.isNotBlank() }.joinToString(", ")
+            val lines = mutableListOf<String>()
+            lines.add(parsed.str("name") + " (#" + parsed.str("id") + ")" + if (types.isNotEmpty()) " — " + types else "")
+            val height = elementDoubleLocal(parsed["height"])
+            if (height != null) lines.add("Height: " + formatCalculatorNumber(height / 10) + " m")
+            val weight = elementDoubleLocal(parsed["weight"])
+            if (weight != null) lines.add("Weight: " + formatCalculatorNumber(weight / 10) + " kg")
+            if (abilities.isNotEmpty()) lines.add("Abilities: " + abilities)
+            if (stats.isNotEmpty()) lines.add("Stats: " + stats)
+            lines.add("https://pokeapi.co/api/v2/pokemon/" + parsed.str("id"))
+            return lines.joinToString("\n")
+        }
+
+        if (name == "rick_and_morty") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("rick_and_morty requires a character name query.")
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://rickandmortyapi.com/api/character/?name=" + encodeComponentLocal(query) + "&page=1"))
+            val results = elementArrayLocal(parsed["results"]).map { elementObjectLocal(it) }.take(limit)
+            if (results.isEmpty()) return "No characters matched \"$query\"."
+            return results.mapIndexed { i, c ->
+                (i + 1).toString() + ". " + c.str("name") + " — " + c.str("status") + " / " + c.str("species") +
+                    "\nOrigin: " + elementObjectLocal(c["origin"]).str("name") +
+                    " · Location: " + elementObjectLocal(c["location"]).str("name") +
+                    " (" + elementArrayLocal(c["episode"]).size + " episodes)"
+            }.joinToString("\n\n")
+        }
+
+        if (name == "currency_convert") {
+            val from = input.str("from").trim().uppercase().ifEmpty { "USD" }
+            val to = input.str("to").trim().uppercase().ifEmpty { "EUR" }
+            if (!Regex("^[A-Z]{3}$").matches(from) || !Regex("^[A-Z]{3}$").matches(to)) {
+                throw IllegalArgumentException("currency_convert requires 3-letter codes like USD and EUR.")
+            }
+            val amount = (input["amount"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: 1.0
+            val parsed = elementObjectLocal(fetchJsonLocal("https://open.er-api.com/v6/latest/" + from))
+            if (parsed.str("result") != "success") throw IllegalStateException("Exchange rate lookup failed: " + parsed.str("error-type").ifEmpty { "unknown error" })
+            val rate = elementDoubleLocal(elementObjectLocal(parsed["rates"])[to])
+                ?: throw IllegalStateException("No rate available for " + from + " → " + to + ".")
+            val converted = amount * rate
+            return formatCalculatorNumber(amount) + " " + from + " = " + formatCalculatorNumber(converted) + " " + to +
+                " (1 " + from + " = " + formatCalculatorNumber(rate) + " " + to +
+                if (parsed.str("time_last_update_utc").isNotEmpty()) "; rates updated " + parsed.str("time_last_update_utc") else "" + ")"
+        }
+
+        if (name == "crypto_prices") {
+            val symbol = input.str("symbol").trim().uppercase()
+            val parsed = fetchJsonLocal("https://api.coinpaprika.com/v1/tickers?limit=100&quotes=USD")
+            var tickers = elementArrayLocal(parsed).map { elementObjectLocal(it) }
+            if (symbol.isNotEmpty()) tickers = tickers.filter { it.str("symbol").uppercase() == symbol }
+            if (tickers.isEmpty()) return if (symbol.isNotEmpty()) "No coin found with symbol " + symbol + " in the top 100." else "CoinPaprika returned no tickers."
+            return tickers.take(if (symbol.isNotEmpty()) 5 else 10).mapIndexed { i, t ->
+                val quote = elementObjectLocal(elementObjectLocal(t["quotes"])["USD"])
+                val price = elementDoubleLocal(quote["price"])
+                val change = elementDoubleLocal(quote["percent_change_24h"])
+                var text = (i + 1).toString() + ". " + t.str("name") + " (" + t.str("symbol") + ")"
+                if (price != null) text += " — $" + formatCalculatorNumber(price)
+                if (change != null) text += " (" + String.format(java.util.Locale.US, "%+.2f", change) + "% 24h)"
+                text += " · rank #" + t.str("rank")
+                text
+            }.joinToString("\n")
+        }
+
+        if (name == "cat_fact") {
+            val parsed = elementObjectLocal(fetchJsonLocal("https://catfact.ninja/fact"))
+            return parsed.str("fact").ifEmpty { "catfact.ninja returned no fact." }
+        }
+
+        if (name == "trivia_question") {
+            val amount = intInputLocal(input, "amount", 1, 1, 5)
+            val difficulty = input.str("difficulty").trim().lowercase()
+            val diffParam = if (difficulty in listOf("easy", "medium", "hard")) "&difficulty=" + difficulty else ""
+            val parsed = elementObjectLocal(fetchJsonLocal("https://opentdb.com/api.php?amount=" + amount + "&type=multiple" + diffParam))
+            if (elementStringLocal(parsed["response_code"]) != "0") throw IllegalStateException("Open Trivia DB returned no questions for those settings.")
+            val results = elementArrayLocal(parsed["results"]).map { elementObjectLocal(it) }
+            if (results.isEmpty()) return "Open Trivia DB returned no questions."
+            return results.mapIndexed { i, r ->
+                val options = elementArrayLocal(r["incorrect_answers"]).map { decodeHtmlText(elementStringLocal(it)) } +
+                    decodeHtmlText(r.str("correct_answer"))
+                var text = (i + 1).toString() + ". " + decodeHtmlText(r.str("question")) + " (" + r.str("category") +
+                    if (r.str("difficulty").isNotEmpty()) ", " + r.str("difficulty") else "" + ")\n" +
+                    options.mapIndexed { idx, option -> (65 + idx).toChar().toString() + ". " + option }.joinToString("\n") +
+                    "\nCorrect answer: " + decodeHtmlText(r.str("correct_answer"))
+                text
+            }.joinToString("\n\n")
+        }
+
+        if (name == "dictionary_word") {
+            val word = input.str("word").trim().lowercase()
+            if (word.isEmpty()) throw IllegalArgumentException("dictionary_word requires a word.")
+            val parsed = try {
+                fetchJsonLocal("https://api.dictionaryapi.dev/api/v2/entries/en/" + encodeComponentLocal(word))
+            } catch (error: Exception) {
+                throw IllegalArgumentException("No dictionary entry found for \"$word\".")
+            }
+            val entry = elementArrayLocal(parsed).map { elementObjectLocal(it) }.firstOrNull()
+                ?: throw IllegalArgumentException("No dictionary entry found for \"$word\".")
+            val lines = mutableListOf<String>()
+            lines.add(entry.str("word") + if (entry.str("phonetic").isNotEmpty()) " (" + entry.str("phonetic") + ")" else "")
+            for (meaning in elementArrayLocal(entry["meanings"]).map { elementObjectLocal(it) }.take(3)) {
+                lines.add("")
+                lines.add(meaning.str("partOfSpeech"))
+                for (definition in elementArrayLocal(meaning["definitions"]).map { elementObjectLocal(it) }.take(2)) {
+                    lines.add("- " + definition.str("definition"))
+                }
+            }
+            return lines.joinToString("\n")
+        }
+
+        if (name == "name_insights") {
+            val name = input.str("name").trim()
+            if (name.isEmpty()) throw IllegalArgumentException("name_insights requires a name.")
+            val encoded = encodeComponentLocal(name)
+            val lines = mutableListOf("Insights for \"" + name + "\":")
+            try {
+                val age = elementObjectLocal(fetchJsonLocal("https://api.agify.io/?name=" + encoded))
+                if (age.str("age").isNotEmpty()) {
+                    lines.add("- Estimated age: " + age.str("age") + " (based on " + age.str("count") + " people)")
+                } else {
+                    lines.add("- Estimated age: unknown")
+                }
+            } catch (error: Exception) {
+                // Partial failures are tolerated; remaining sources still report.
+            }
+            try {
+                val gender = elementObjectLocal(fetchJsonLocal("https://api.genderize.io/?name=" + encoded))
+                val probability = elementDoubleLocal(gender["probability"])
+                if (gender.str("gender").isNotEmpty()) {
+                    lines.add("- Likely gender: " + gender.str("gender") + if (probability != null) " (" + Math.round(probability * 100) + "% probability)" else "")
+                } else {
+                    lines.add("- Likely gender: unknown")
+                }
+            } catch (error: Exception) {
+                // Partial failures are tolerated; remaining sources still report.
+            }
+            try {
+                val nat = elementObjectLocal(fetchJsonLocal("https://api.nationalize.io/?name=" + encoded))
+                val countries = elementArrayLocal(nat["country"]).map { elementObjectLocal(it) }.take(3).map { c ->
+                    c.str("country_id") + " (" + Math.round((elementDoubleLocal(c["probability"]) ?: 0.0) * 100) + "%)"
+                }
+                lines.add(if (countries.isNotEmpty()) "- Likely nationalities: " + countries.joinToString(", ") else "- Likely nationalities: unknown")
+            } catch (error: Exception) {
+                // Partial failures are tolerated; remaining sources still report.
+            }
+            if (lines.size == 1) throw IllegalStateException("All name-insight services failed; retry later.")
+            return lines.joinToString("\n")
+        }
+
+        if (name == "open_food_facts") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("open_food_facts requires a query.")
+            val limit = intInputLocal(input, "limit", 5, 1, 25)
+            val parsed = elementObjectLocal(fetchJsonLocal("https://world.openfoodfacts.org/api/v2/search?search_terms=" + encodeComponentLocal(query) + "&page_size=" + limit + "&json=1"))
+            val products = elementArrayLocal(parsed["products"]).map { elementObjectLocal(it) }
+                .filter { it.str("product_name").isNotEmpty() || it.str("generic_name").isNotEmpty() }
+            if (products.isEmpty()) return "Open Food Facts found no products for \"$query\"."
+            return products.mapIndexed { i, p ->
+                val productName = p.str("product_name").ifEmpty { p.str("generic_name") }
+                val meta = listOf(p.str("brands"), if (p.str("nutriscore_grade").isNotEmpty()) "Nutri-Score " + p.str("nutriscore_grade").uppercase() else "", p.str("quantity")).filter { it.isNotEmpty() }.joinToString(" · ")
+                (i + 1).toString() + ". " + productName + if (meta.isNotEmpty()) "\n" + meta else ""
+            }.joinToString("\n\n")
+        }
+
+        if (name == "translate_text") {
+            val text = input.str("text").trim()
+            if (text.isEmpty()) throw IllegalArgumentException("translate_text requires text.")
+            if (text.length > 500) throw IllegalArgumentException("translate_text accepts at most 500 characters per call (the free MyMemory quota is small).")
+            val from = input.str("from").trim().ifEmpty { "en" }
+            val to = input.str("to").trim().ifEmpty { "es" }
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.mymemory.translated.net/get?q=" + encodeComponentLocal(text) + "&langpair=" + encodeComponentLocal(from) + "|" + encodeComponentLocal(to)))
+            val translated = elementObjectLocal(parsed["responseData"]).str("translatedText").trim()
+            if (translated.isEmpty()) throw IllegalStateException("MyMemory returned no translation (daily quota may be exhausted).")
+            val quotaNote = if (parsed.str("responseDetails").lowercase().contains("quota")) "\n(Note: MyMemory reports the free quota may be exhausted; the text above may be untranslated.)" else ""
+            return "\"" + translated + "\" (" + from + " → " + to + ")" + quotaNote
+        }
+
+        if (name == "nasa_apod") {
+            val date = input.str("date").trim()
+            val dateParam = if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(date)) "&date=" + date else ""
+            val parsed = elementObjectLocal(fetchJsonLocal("https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY" + dateParam))
+            val lines = mutableListOf<String>()
+            lines.add(parsed.str("title") + " (" + parsed.str("date") + ")")
+            lines.add(if (parsed.str("media_type") == "video") "Video: " + parsed.str("url") else parsed.str("url"))
+            if (parsed.str("explanation").isNotEmpty()) lines.add(parsed.str("explanation").take(1200))
+            return lines.joinToString("\n")
+        }
+
+        throw IllegalArgumentException("Unknown public API tool: $name")
     }
 
     private suspend fun resolveImageSource(projectId: String, input: JsonObject): Triple<ByteArray, String, String> {
