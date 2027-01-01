@@ -1,7 +1,14 @@
 package app.pocketharness.claude.local
 
+import android.util.Base64
 import app.pocketharness.claude.backup.BackupRuntime
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.net.URL
+import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.zip.InflaterInputStream
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -13,6 +20,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 val DEFAULT_LOCAL_SYSTEM_PROMPT = """You are Claude Code operating inside a local Android coding harness. Work directly on the user's virtual project with the supplied tools.
 Rules:
@@ -23,7 +34,11 @@ Rules:
 - Keep responses concise on a phone: explain what changed, identify paths, report checks honestly, and mention remaining risks.
 - Call one tool at a time when practical. Never repeat a rejected mutation unless the user asks."""
 
-private val MUTATING_TOOLS = setOf("write_file", "patch_file", "delete_file")
+private val MUTATING_TOOLS = setOf("write_file", "patch_file", "delete_file", "generate_image", "create_pdf")
+
+/** Mutations gated by their own capability toggles (imageTools/pdfTools), not fileTools. */
+private val MEDIA_MUTATING_TOOL_NAMES = setOf("generate_image", "create_pdf")
+private val MEDIA_READ_TOOL_NAMES = setOf("analyze_image", "ocr_image", "read_pdf")
 
 private val BASE_TOOLS: List<LocalProviderTool> = listOf(
     LocalProviderTool(
@@ -119,6 +134,95 @@ private val BASE_TOOLS: List<LocalProviderTool> = listOf(
             put("required", buildJsonArray { add(JsonPrimitive("path")) })
             put("additionalProperties", false)
         },
+    ),
+)
+
+private fun toolProp(type: String): JsonObject = buildJsonObject { put("type", type) }
+
+private fun toolObjectSchema(properties: JsonObject, required: List<String> = emptyList()): JsonObject = buildJsonObject {
+    put("type", "object")
+    put("properties", properties)
+    if (required.isNotEmpty()) put("required", buildJsonArray { required.forEach { add(JsonPrimitive(it)) } })
+    put("additionalProperties", false)
+}
+
+private val WEB_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "web_search",
+        "Search the public web using DuckDuckGo HTML results. Returns titles, URLs, and snippets.",
+        toolObjectSchema(buildJsonObject { put("query", toolProp("string")) }, listOf("query")),
+    ),
+    LocalProviderTool(
+        "web_fetch",
+        "Fetch a public HTTP(S) page and return cleaned, truncated text. Does not execute JavaScript or reach private addresses.",
+        toolObjectSchema(buildJsonObject { put("url", toolProp("string")) }, listOf("url")),
+    ),
+    LocalProviderTool(
+        "web_scrape",
+        "Fetch a public HTTP(S) page and extract structured content: title, meta description, headings, links, images, and cleaned body text. Does not execute JavaScript or reach private addresses.",
+        toolObjectSchema(buildJsonObject { put("url", toolProp("string")) }, listOf("url")),
+    ),
+)
+
+private val EXA_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "exa_search",
+        "Search the web with Exa.ai (neural search). Returns ranked results with URLs, publish dates, and text highlights.",
+        toolObjectSchema(
+            buildJsonObject {
+                put("query", toolProp("string"))
+                put("numResults", toolProp("integer"))
+                put("includeDomains", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }) })
+            },
+            listOf("query"),
+        ),
+    ),
+)
+
+private val MEDIA_READ_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "analyze_image",
+        "Analyze an image with the configured vision model and answer a question about it, or describe it in detail. Source: a project file path or a public image URL. Provide exactly one of path/url.",
+        toolObjectSchema(buildJsonObject {
+            put("path", toolProp("string")); put("url", toolProp("string")); put("question", toolProp("string"))
+        }),
+    ),
+    LocalProviderTool(
+        "ocr_image",
+        "Extract all readable text from an image (screenshot, photo of a document, scanned page) using the configured vision model. Source: project file path or public image URL; provide exactly one.",
+        toolObjectSchema(buildJsonObject {
+            put("path", toolProp("string")); put("url", toolProp("string")); put("language", toolProp("string"))
+        }),
+    ),
+)
+
+private val MEDIA_MUTATION_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "generate_image",
+        "Generate an image with the configured OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made.",
+        toolObjectSchema(buildJsonObject {
+            put("prompt", toolProp("string")); put("path", toolProp("string")); put("model", toolProp("string")); put("size", toolProp("string"))
+        }, listOf("prompt")),
+    ),
+)
+
+private val PDF_READ_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "read_pdf",
+        "Extract text from a PDF: a project file saved by create_pdf (.pdf with base64: content) or a public PDF URL. Returns page-by-page text (capped). Scanned/image-only PDFs without a text layer return little or no text; use ocr_image on rendered pages for those.",
+        toolObjectSchema(buildJsonObject {
+            put("path", toolProp("string")); put("url", toolProp("string")); put("maxPages", toolProp("integer"))
+        }),
+    ),
+)
+
+private val PDF_MUTATION_TOOLS: List<LocalProviderTool> = listOf(
+    LocalProviderTool(
+        "create_pdf",
+        "Create a real PDF file in the project from plain text content. Requires approval. To revise an existing PDF, read_pdf it first, then create_pdf a replacement at the same path. ASCII text only — non-ASCII characters are replaced.",
+        toolObjectSchema(buildJsonObject {
+            put("content", toolProp("string")); put("path", toolProp("string")); put("title", toolProp("string"))
+        }, listOf("content")),
     ),
 )
 
@@ -494,7 +598,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             put("state", buildJsonObject {
                 put("messages", conversation)
                 put("pendingResults", buildJsonArray { })
-                put("mode", if (mode == "reasoning") "reasoning" else "fast")
+                put("mode", when (mode) { "reasoning" -> "reasoning"; "direct" -> "direct"; else -> "fast" })
             })
             put("startedAt", startedAt)
             put("completedAt", JsonNull)
@@ -527,8 +631,11 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         val connection = store.connection(provider)
         val preferences = store.preferences()
+        val state = stateOf(run)
+        val mode = state["mode"]?.let { (it as? JsonPrimitive)?.contentOrNull } ?: "fast"
+        val directChat = mode == "direct"
         val fileTools = if (preferences.bool("fileTools", true)) BASE_TOOLS else BASE_TOOLS.filter { it.name !in MUTATING_TOOLS }
-        val connectorRefs = if (preferences.bool("networkEgress", false) && preferences.bool("connectorDiscovery", true)) {
+        val connectorRefs = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("connectorDiscovery", true)) {
             connectorToolRefs()
         } else {
             emptyList()
@@ -541,14 +648,26 @@ class LocalAgentEngine(private val store: LocalStore) {
                 tool.obj("inputSchema") ?: buildJsonObject { put("type", "object"); put("properties", buildJsonObject { }) },
             )
         }
-        val tools = fileTools + connectorTools
-        val state = stateOf(run)
+        val toolAccess = preferences.str("toolAccess", "auto")
+        val webToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("webSearch", false) && toolAccess != "on_demand") WEB_TOOLS else emptyList()
+        val exaApiKey = preferences.str("exaApiKey")
+        val exaToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("exaSearch", false) && toolAccess != "on_demand" && exaApiKey.isNotBlank()) EXA_TOOLS else emptyList()
+        val mediaToolList = if (directChat) emptyList() else buildList {
+            if (preferences.bool("imageTools", false)) {
+                addAll(MEDIA_READ_TOOLS)
+                if (connection.protocol == "openai") addAll(MEDIA_MUTATION_TOOLS)
+            }
+            if (preferences.bool("pdfTools", true)) {
+                addAll(PDF_READ_TOOLS)
+                addAll(PDF_MUTATION_TOOLS)
+            }
+        }
+        val tools = if (directChat) emptyList() else fileTools + webToolList + exaToolList + mediaToolList + connectorTools
         val pendingRecovery = state["pendingResults"] as? JsonArray
         if (pendingRecovery != null && pendingRecovery.isNotEmpty()) {
             state["messages"] = appendToolResults(connection.protocol, state["messages"] as JsonArray, pendingRecovery)
             state["pendingResults"] = buildJsonArray { }
         }
-        val mode = state["mode"]?.let { (it as? JsonPrimitive)?.contentOrNull } ?: "fast"
         var steps = run.int("steps")
         var inputTokens = run.int("inputTokens")
         var outputTokens = run.int("outputTokens")
@@ -571,7 +690,8 @@ class LocalAgentEngine(private val store: LocalStore) {
             val reply = try {
                 LocalProviderClient.callProvider(
                     connection = connection,
-                    system = session.str("systemPrompt").ifBlank { DEFAULT_LOCAL_SYSTEM_PROMPT },
+                    system = session.str("systemPrompt").ifBlank { DEFAULT_LOCAL_SYSTEM_PROMPT } +
+                        if (directChat) "\n\nDirect chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web." else "",
                     messages = (state["messages"] as? JsonArray) ?: buildJsonArray { },
                     tools = tools,
                     maxTokens = if (mode == "reasoning") {
@@ -579,7 +699,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                     } else {
                         connection.maxTokens
                     },
-                    mode = mode,
+                    mode = if (directChat) null else mode,
                     isCancelled = { isCancellationRequested(runId) },
                     registerCall = { call -> registerCall(runId, call) },
                     unregisterCall = { call -> unregisterCall(runId, call) },
@@ -643,7 +763,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                 )
                 val remoteRef = connectorRefs.firstOrNull { it.providerName == call.name }
                 val remoteNeedsApproval = remoteRef != null && !remoteRef.tool.bool("readOnly")
-                if ((call.name in MUTATING_TOOLS && preferences.bool("fileTools", true)) || remoteNeedsApproval) {
+                if ((call.name in MUTATING_TOOLS && (call.name in MEDIA_MUTATING_TOOL_NAMES || preferences.bool("fileTools", true))) || remoteNeedsApproval) {
                     try {
                         val preview = if (remoteNeedsApproval) {
                             buildJsonObject {
@@ -694,6 +814,12 @@ class LocalAgentEngine(private val store: LocalStore) {
                             toolName = remoteRef.tool.str("name"),
                             input = call.input,
                         )
+                    } else if (call.name in MEDIA_READ_TOOL_NAMES) {
+                        executeMediaReadTool(session.str("projectId"), call.name, call.input, connection)
+                    } else if (call.name == "exa_search") {
+                        executeExaSearch(call.input, exaApiKey)
+                    } else if (call.name.startsWith("web_")) {
+                        executeWebTool(call.name, call.input)
                     } else {
                         executeReadTool(session.str("projectId"), call.name, call.input)
                     }
@@ -812,6 +938,8 @@ class LocalAgentEngine(private val store: LocalStore) {
                             toolName = ref.tool.str("name"),
                             input = input,
                         )
+                    } else if (toolName in MEDIA_MUTATING_TOOL_NAMES) {
+                        commitMediaMutation(session.str("projectId"), toolName, input, store.connection(provider))
                     } else {
                         commitMutation(session.str("projectId"), toolName, input)
                     }
@@ -908,6 +1036,11 @@ class LocalAgentEngine(private val store: LocalStore) {
         if (name == "read_file") {
             val path = cleanPath(input["path"])
             val file = findFile(projectId, path) ?: throw IllegalArgumentException("File not found: $path")
+            val stored = file.str("content")
+            if (stored.startsWith("base64:")) {
+                val kind = if (path.lowercase().endsWith(".pdf")) "read_pdf" else "analyze_image/ocr_image"
+                return "$path is a binary file (${stored.length} encoded chars). Use $kind to inspect it instead of reading raw bytes."
+            }
             val start = input.int("startLine", 1)
             val end = (input["endLine"] as? JsonPrimitive)?.intOrNull
             return "$path\n${lineNumbered(file.str("content"), start, end)}"
@@ -979,6 +1112,7 @@ class LocalAgentEngine(private val store: LocalStore) {
     }
 
     private suspend fun previewMutation(projectId: String, name: String, input: JsonObject): JsonObject {
+        if (name in MEDIA_MUTATING_TOOL_NAMES) return previewMediaMutation(projectId, name, input)
         val path = cleanPath(input["path"])
         val file = findFile(projectId, path)
         var after: String? = null
@@ -1042,5 +1176,774 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         store.put("file", file.str("id"), JsonObject(map))
         return "Updated $path (${content.length} chars)."
+    }
+
+    // ------------------------------------------------------------------
+    // Web, Exa, image, and PDF tools (parity with the web media-tools).
+    // ------------------------------------------------------------------
+
+    private val localHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val localImageHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val localJsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private fun jsonIntOrNull(input: JsonObject, key: String): Int? =
+        (input[key] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.toInt()
+
+    private fun slugifyMedia(value: String): String =
+        value.lowercase().replace(Regex("[^a-z0-9]+"), "-").replace(Regex("^-+|-+$"), "").take(40).ifEmpty { "document" }
+
+    private fun defaultMediaPath(name: String, input: JsonObject): String {
+        val explicit = input.strOrNull("path")?.takeIf { it.isNotBlank() }
+        if (explicit != null) return cleanPath(JsonPrimitive(explicit))
+        if (name == "generate_image") {
+            val prompt = input.strOrNull("prompt") ?: "image"
+            return "assets/generated-${slugifyMedia(prompt)}.png"
+        }
+        val title = input.strOrNull("title")?.takeIf { it.isNotBlank() } ?: "document"
+        return "docs/${slugifyMedia(title)}.pdf"
+    }
+
+    private fun mimeForMediaPath(path: String): String {
+        val ext = path.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            else -> "image/png"
+        }
+    }
+
+    private fun sniffImageMime(bytes: ByteArray): String? {
+        if (bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) return "image/png"
+        if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) return "image/jpeg"
+        if (bytes.size >= 12 && bytes.decodeToString(0, 4, Charsets.ISO_8859_1) == "RIFF" && bytes.decodeToString(8, 12, Charsets.ISO_8859_1) == "WEBP") return "image/webp"
+        if (bytes.size >= 6 && bytes.decodeToString(0, 6, Charsets.ISO_8859_1).startsWith("GIF")) return "image/gif"
+        return null
+    }
+
+    private fun decodeStoredBinary(content: String, path: String): ByteArray {
+        var data = content.trim()
+        val dataUrl = Regex("^data:([^;,]+)(?:;[^,]*)?;base64,([\\s\\S]*)$").find(data)
+        if (dataUrl != null) {
+            data = dataUrl.groupValues[2]
+        } else if (data.startsWith("base64:")) {
+            data = data.substring("base64:".length)
+        }
+        data = data.replace(Regex("\\s+"), "")
+        if (data.isEmpty() || !Regex("^[A-Za-z0-9+/]+={0,2}$").matches(data)) {
+            throw IllegalArgumentException("$path does not contain decodable binary content. Save images/PDFs with generate_image/create_pdf or upload them as attachments.")
+        }
+        val bytes = try {
+            Base64.decode(data, Base64.DEFAULT)
+        } catch (error: Exception) {
+            throw IllegalArgumentException("$path does not contain decodable binary content.")
+        }
+        if (bytes.size > 8_000_000) throw IllegalArgumentException("$path is too large to process (${bytes.size} bytes).")
+        return bytes
+    }
+
+    /** Literal-host SSRF guard for tool fetches (same residual DNS-rebinding caveat as the web policy). */
+    private fun assertPublicHttpUrl(rawUrl: String): URL {
+        val parsed = try {
+            URL(rawUrl.trim())
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Invalid URL: $rawUrl")
+        }
+        val scheme = parsed.protocol.lowercase()
+        if (scheme != "http" && scheme != "https") throw IllegalArgumentException("Only http(s) URLs are allowed.")
+        val host = parsed.host.lowercase()
+        if (host.isBlank() || host == "localhost" || host.endsWith(".local") || host == "metadata.google.internal") {
+            throw IllegalArgumentException("That host is not allowed.")
+        }
+        val ipv4 = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$").find(host)
+        if (ipv4 != null) {
+            val parts = ipv4.groupValues.drop(1).map { it.toInt() }
+            val a = parts[0]; val b = parts[1]
+            val blocked = a == 0 || a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254) || a >= 224
+            if (blocked) throw IllegalArgumentException("That host is not allowed.")
+        }
+        if (host.contains(':')) {
+            if (host == "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+                throw IllegalArgumentException("That host is not allowed.")
+            }
+        }
+        return parsed
+    }
+
+    private fun resolveWebUrl(href: String, base: String): String? {
+        val cleaned = href.trim()
+        if (cleaned.isEmpty() || cleaned.startsWith("#") || Regex("^(javascript|mailto|tel|data):", RegexOption.IGNORE_CASE).containsMatchIn(cleaned)) return null
+        return try {
+            val url = URL(URL(base), cleaned)
+            val scheme = url.protocol.lowercase()
+            if (scheme == "http" || scheme == "https") url.toString() else null
+        } catch (error: Exception) {
+            null
+        }
+    }
+
+    private fun httpGetFollowingRedirects(startUrl: String, accept: String, maxBytes: Int): Triple<ByteArray, String, String> {
+        var current = assertPublicHttpUrl(startUrl).toString()
+        var redirects = 0
+        var result: Triple<ByteArray, String, String>? = null
+        while (result == null) {
+            val request = Request.Builder()
+                .url(current)
+                .header("user-agent", "PocketHarness/1.0 (user-enabled research tool)")
+                .header("accept", accept)
+                .get()
+                .build()
+            val response = try {
+                localHttpClient.newCall(request).execute()
+            } catch (error: IOException) {
+                throw IllegalStateException("Could not reach $current: ${error.message ?: error.javaClass.simpleName}")
+            }
+            response.use { resp ->
+                val code = resp.code
+                if (code in 300..399) {
+                    if (redirects >= 5) throw IllegalStateException("Too many redirects for $startUrl.")
+                    val location = resp.header("Location") ?: throw IllegalStateException("Remote server returned $code without a Location header.")
+                    val next = resolveWebUrl(location, current) ?: throw IllegalArgumentException("Redirected to an unsupported URL.")
+                    current = assertPublicHttpUrl(next).toString()
+                    redirects += 1
+                } else {
+                    if (!resp.isSuccessful) throw IllegalStateException("Remote server returned $code for $startUrl.")
+                    val body = resp.body ?: throw IllegalStateException("Remote server returned no body for $startUrl.")
+                    val declared = body.contentLength()
+                    if (declared > maxBytes) throw IllegalStateException("Remote response is too large ($declared bytes).")
+                    val bytes = body.bytes()
+                    if (bytes.size > maxBytes) throw IllegalStateException("Remote response is too large (${bytes.size} bytes).")
+                    result = Triple(bytes, resp.header("Content-Type") ?: "", current)
+                }
+            }
+        }
+        return result!!
+    }
+
+    private fun httpPostJson(url: String, bodyJson: String, headers: Map<String, String>, client: OkHttpClient): Pair<Int, String> {
+        val builder = Request.Builder().url(url).header("content-type", "application/json")
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        builder.post(bodyJson.toRequestBody(localJsonMediaType))
+        val response = try {
+            client.newCall(builder.build()).execute()
+        } catch (error: IOException) {
+            throw IllegalStateException("Could not reach the endpoint: ${error.message ?: error.javaClass.simpleName}")
+        }
+        return response.use { resp -> resp.code to (resp.body?.string() ?: "") }
+    }
+
+    private fun fetchBinaryBytes(url: String, kind: String): ByteArray {
+        val cap = if (kind == "pdf") 20_000_000 else 4_000_000
+        val (bytes, contentType, _) = httpGetFollowingRedirects(url, if (kind == "pdf") "application/pdf,*/*" else "image/*,*/*", cap)
+        val type = contentType.lowercase()
+        if (kind == "image" && !type.contains("image/") && sniffImageMime(bytes) == null) {
+            throw IllegalArgumentException("That URL did not return an image.")
+        }
+        if (kind == "pdf" && !type.contains("pdf") && !bytes.decodeToString(0, minOf(5, bytes.size), Charsets.ISO_8859_1).startsWith("%PDF-")) {
+            throw IllegalArgumentException("That URL did not return a PDF.")
+        }
+        return bytes
+    }
+
+    private fun decodeHtmlText(value: String): String {
+        val named = mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "#39" to "'", "apos" to "'", "nbsp" to " ")
+        val stripped = value.replace(Regex("<[^>]+>"), "")
+        val decoded = Regex("&(#x[0-9a-fA-F]+|#\\d+|[a-zA-Z]+);").replace(stripped) { match ->
+            val key = match.groupValues[1]
+            named[key] ?: when {
+                key.startsWith("#x") || key.startsWith("#X") -> runCatching { String(Character.toChars(key.substring(2).toInt(16))) }.getOrNull() ?: match.value
+                key.startsWith("#") -> runCatching { String(Character.toChars(key.substring(1).toInt())) }.getOrNull() ?: match.value
+                else -> match.value
+            }
+        }
+        return decoded.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun unwrapDdGRedirect(target: String): String {
+        return try {
+            val parsed = URL(URL("https://duckduckgo.com"), target)
+            val query = parsed.query
+            val forwarded = query?.split('&')?.firstOrNull { it.startsWith("uddg=") }?.substringAfter('=')
+            if (!forwarded.isNullOrEmpty()) URLDecoder.decode(forwarded, "UTF-8") else parsed.toString()
+        } catch (error: Exception) {
+            target
+        }
+    }
+
+    private fun parseDuckHtmlResults(text: String): List<Triple<String, String, String>> {
+        val blocks = text.split("class=\"result results_links").drop(1).take(8)
+        return blocks.flatMap { block ->
+            val link = Regex("class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</a>", RegexOption.DOT_MATCHES_ALL).find(block)
+                ?: Regex("href=\"([^\"]+)\"[^>]*class=\"result__a\"[^>]*>([\\s\\S]*?)</a>", RegexOption.DOT_MATCHES_ALL).find(block)
+                ?: return@flatMap emptyList()
+            val snippet = Regex("class=\"result__snippet\"[^>]*>([\\s\\S]*?)</(?:a|div)>", RegexOption.DOT_MATCHES_ALL).find(block)?.groupValues?.get(1) ?: ""
+            listOf(Triple(decodeHtmlText(link.groupValues[2]), unwrapDdGRedirect(decodeHtmlText(link.groupValues[1])), decodeHtmlText(snippet)))
+        }
+    }
+
+    private fun parseDuckLiteResults(text: String): List<Triple<String, String, String>> {
+        val both = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        val snippets = Regex("class=['\"]result-snippet['\"][^>]*>([\\s\\S]*?)</td>", both).findAll(text).map { decodeHtmlText(it.groupValues[1]) }.toList()
+        val results = mutableListOf<Triple<String, String, String>>()
+        for (anchor in Regex("<a\\b([^>]*)>([\\s\\S]*?)</a>", both).findAll(text)) {
+            val attributes = anchor.groupValues[1]
+            if (!Regex("class=['\"]result-link['\"]", RegexOption.IGNORE_CASE).containsMatchIn(attributes)) continue
+            val href = Regex("href=\"([^\"]*)\"", RegexOption.IGNORE_CASE).find(attributes)?.groupValues?.get(1)
+                ?: Regex("href='([^']*)'", RegexOption.IGNORE_CASE).find(attributes)?.groupValues?.get(1)
+                ?: continue
+            results.add(Triple(decodeHtmlText(anchor.groupValues[2]), unwrapDdGRedirect(decodeHtmlText(href)), snippets.getOrElse(results.size) { "" }))
+            if (results.size >= 8) break
+        }
+        return results
+    }
+
+    private fun searchDuckDuckGoLocal(query: String): String {
+        val failures = mutableListOf<String>()
+        val endpoints = listOf("html.duckduckgo.com" to "https://html.duckduckgo.com/html/", "lite.duckduckgo.com" to "https://lite.duckduckgo.com/lite/")
+        for ((label, endpoint) in endpoints) {
+            try {
+                val url = "$endpoint?q=${java.net.URLEncoder.encode(query, "UTF-8")}"
+                val (bytes, _, _) = httpGetFollowingRedirects(url, "text/html", 2_000_000)
+                val text = bytes.decodeToString(Charsets.UTF_8)
+                val results = if (label.startsWith("html")) parseDuckHtmlResults(text) else parseDuckLiteResults(text)
+                if (results.isNotEmpty()) {
+                    val body = results.mapIndexed { index, result -> "${index + 1}. ${result.first}\n${result.second}\n${result.third.ifEmpty { "No snippet returned." }}" }.joinToString("\n\n")
+                    return "DuckDuckGo results for $query ($label):\n\n$body"
+                }
+                failures.add("$label: markup returned no parseable results")
+            } catch (error: Exception) {
+                failures.add("$label: ${error.message ?: "request failed"}")
+            }
+        }
+        throw IllegalStateException("DuckDuckGo search is unavailable right now (${failures.distinct().joinToString("; ")}). The shared endpoint is usually rate limiting the server. Retry in a minute, or answer from sources with web_fetch.")
+    }
+
+    private fun scrapeHtmlLocal(html: String, finalUrl: String): String {
+        val opts = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        val title = decodeHtmlText(Regex("<title[^>]*>([\\s\\S]*?)</title>", opts).find(html)?.groupValues?.get(1) ?: "")
+        val metaDescription = decodeHtmlText(
+            Regex("<meta[^>]+(?:name|property)=[\"'](?:description|og:description)[\"'][^>]+content=[\"']([^\"']*)[\"']", opts).find(html)?.groupValues?.get(1)
+                ?: Regex("<meta[^>]+content=[\"']([^\"']*)[\"'][^>]+(?:name|property)=[\"'](?:description|og:description)[\"']", opts).find(html)?.groupValues?.get(1)
+                ?: ""
+        )
+        val headings = mutableListOf<String>()
+        for (match in Regex("<h([1-3])\\b[^>]*>([\\s\\S]*?)</h\\1>", opts).findAll(html)) {
+            val text = decodeHtmlText(match.groupValues[2])
+            if (text.isNotEmpty()) headings.add("${"#".repeat(match.groupValues[1].toInt())} $text")
+            if (headings.size >= 20) break
+        }
+        val links = mutableListOf<Pair<String, String>>()
+        val seenLinks = mutableSetOf<String>()
+        for (match in Regex("<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>", opts).findAll(html)) {
+            val url = resolveWebUrl(match.groupValues[1], finalUrl) ?: continue
+            if (!seenLinks.add(url)) continue
+            links.add(decodeHtmlText(match.groupValues[2]).take(80) to url)
+            if (links.size >= 50) break
+        }
+        val images = mutableListOf<String>()
+        val seenImages = mutableSetOf<String>()
+        for (match in Regex("<img\\b[^>]*src=[\"']([^\"']+)[\"']", opts).findAll(html)) {
+            val url = resolveWebUrl(match.groupValues[1], finalUrl) ?: continue
+            if (!seenImages.add(url)) continue
+            images.add(url)
+            if (images.size >= 20) break
+        }
+        val bodyText = decodeHtmlText(
+            html.replace(Regex("<script\\b[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<style\\b[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("</(?:p|div|li|h[1-6]|tr|section|article)>", RegexOption.IGNORE_CASE), "\n")
+        )
+        val sections = mutableListOf("URL: $finalUrl")
+        if (title.isNotEmpty()) sections.add("Title: $title")
+        if (metaDescription.isNotEmpty()) sections.add("Description: ${metaDescription.take(500)}")
+        if (headings.isNotEmpty()) sections.add("Headings:\n${headings.joinToString("\n")}")
+        if (links.isNotEmpty()) sections.add("Links (${links.size}):\n${links.joinToString("\n") { "- ${it.first.ifEmpty { it.second }} → ${it.second}" }}")
+        if (images.isNotEmpty()) sections.add("Images (${images.size}):\n${images.joinToString("\n") { "- $it" }}")
+        sections.add("--- Text ---\n${bodyText.take(60_000)}${if (bodyText.length > 60_000) "\n… content truncated …" else ""}")
+        return sections.joinToString("\n\n")
+    }
+
+    private fun executeWebTool(name: String, input: JsonObject): String {
+        if (name == "web_search") {
+            val query = input.str("query").trim()
+            if (query.isEmpty()) throw IllegalArgumentException("web_search requires a non-empty query.")
+            return searchDuckDuckGoLocal(query)
+        }
+        if (name == "web_fetch" || name == "web_scrape") {
+            val url = input.strOrNull("url") ?: throw IllegalArgumentException("$name requires a URL.")
+            val (bytes, contentType, finalUrl) = httpGetFollowingRedirects(url, "text/html,text/plain,application/json", 3_000_000)
+            val text = bytes.decodeToString(Charsets.UTF_8)
+            val type = contentType.lowercase()
+            if (!type.contains("html")) {
+                return "URL: $finalUrl\nContent-Type: $contentType\n\n${text.take(60_000)}${if (text.length > 60_000) "\n… content truncated …" else ""}"
+            }
+            if (name == "web_scrape") return scrapeHtmlLocal(text, finalUrl)
+            val cleaned = decodeHtmlText(
+                text.replace(Regex("<script\\b[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("<style\\b[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("</(?:p|div|li|h[1-6]|tr)>", RegexOption.IGNORE_CASE), "\n")
+            )
+            return "URL: $finalUrl\nContent-Type: $contentType\n\n${cleaned.take(60_000)}${if (cleaned.length > 60_000) "\n… content truncated …" else ""}"
+        }
+        throw IllegalArgumentException("Unknown web tool: $name")
+    }
+
+    private fun executeExaSearch(input: JsonObject, apiKey: String): String {
+        val key = apiKey.trim()
+        if (key.isEmpty()) throw IllegalStateException("Exa search is not configured. Add your Exa API key in Capabilities settings.")
+        val query = input.str("query").trim().take(500)
+        if (query.isEmpty()) throw IllegalArgumentException("exa_search requires a non-empty query.")
+        val numResults = (jsonIntOrNull(input, "numResults") ?: 5).coerceIn(1, 10)
+        val includeDomains = (input.arr("includeDomains") ?: buildJsonArray {})
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .map { it.trim().lowercase() }
+            .filter { Regex("^[a-z0-9.-]+\\.[a-z]{2,}$").matches(it) }
+            .take(8)
+        val body = buildJsonObject {
+            put("query", JsonPrimitive(query))
+            put("numResults", JsonPrimitive(numResults))
+            put("type", JsonPrimitive("auto"))
+            if (includeDomains.isNotEmpty()) put("includeDomains", buildJsonArray { includeDomains.forEach { add(JsonPrimitive(it)) } })
+            put("contents", buildJsonObject { put("highlights", buildJsonObject { put("maxCharacters", JsonPrimitive(800)) }) })
+        }.toString()
+        val (code, text) = httpPostJson("https://api.exa.ai/search", body, mapOf("x-api-key" to key), localHttpClient)
+        if (code !in 200..299) throw IllegalStateException("Exa search failed with HTTP $code: ${text.take(300)}")
+        val parsed = try {
+            localJson.parseToJsonElement(text) as? JsonObject
+        } catch (error: Exception) {
+            null
+        } ?: throw IllegalStateException("Exa search returned an unreadable response.")
+        val results = (parsed.arr("results") ?: buildJsonArray {})
+            .mapNotNull { it as? JsonObject }
+            .filter { it.strOrNull("url") != null }
+        if (results.isEmpty()) return "Exa found no results for \"$query\"."
+        val formatted = results.mapIndexed { index, item ->
+            val url = item.str("url")
+            val highlight = (item.arr("highlights") ?: buildJsonArray {})
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                .joinToString(" ").trim()
+                .ifEmpty { item.str("text").trim().take(800) }
+            val meta = listOf(item.strOrNull("publishedDate"), item.strOrNull("author")).filterNotNull().joinToString(" · ")
+            buildString {
+                append("${index + 1}. ${item.str("title").ifBlank { url }}\n$url")
+                if (meta.isNotEmpty()) append("\n$meta")
+                if (highlight.isNotEmpty()) append("\n$highlight")
+            }
+        }.joinToString("\n\n")
+        return "Exa results for $query:\n\n$formatted".take(30_000)
+    }
+
+    private suspend fun resolveImageSource(projectId: String, input: JsonObject): Triple<ByteArray, String, String> {
+        val pathValue = input.strOrNull("path")?.takeIf { it.isNotBlank() }
+        val urlValue = input.strOrNull("url")?.takeIf { it.isNotBlank() }
+        if ((pathValue == null) == (urlValue == null)) throw IllegalArgumentException("Provide exactly one of path or url.")
+        if (pathValue != null) {
+            val path = cleanPath(JsonPrimitive(pathValue))
+            val file = findFile(projectId, path) ?: throw IllegalArgumentException("File not found: $path")
+            val bytes = decodeStoredBinary(file.str("content"), path)
+            return Triple(bytes, sniffImageMime(bytes) ?: mimeForMediaPath(path), path)
+        }
+        val url = urlValue!!
+        val bytes = fetchBinaryBytes(url, "image")
+        return Triple(bytes, sniffImageMime(bytes) ?: "image/png", url)
+    }
+
+    private fun callVisionLocal(connection: LocalProviderConnection, prompt: String, images: List<Triple<ByteArray, String, String>>): String {
+        val content = buildJsonArray {
+            add(buildJsonObject { put("type", "text"); put("text", prompt) })
+            images.forEach { image ->
+                val dataB64 = Base64.encodeToString(image.first, Base64.NO_WRAP)
+                if (connection.protocol == "anthropic") {
+                    add(buildJsonObject {
+                        put("type", "image")
+                        put("source", buildJsonObject { put("type", "base64"); put("media_type", image.second); put("data", dataB64) })
+                    })
+                } else {
+                    add(buildJsonObject {
+                        put("type", "image_url")
+                        put("image_url", buildJsonObject { put("url", "data:${image.second};base64,$dataB64") })
+                    })
+                }
+            }
+        }
+        val reply = LocalProviderClient.callProvider(
+            connection = connection,
+            system = "You are a precise vision assistant. Answer from the image itself; say plainly when something is not readable.",
+            messages = buildJsonArray { add(buildJsonObject { put("role", "user"); put("content", content) }) },
+            tools = emptyList(),
+            maxTokens = 2500,
+        )
+        return reply.text.trim().ifEmpty { "(The vision model returned no text.)" }
+    }
+
+    private suspend fun executeMediaReadTool(projectId: String, name: String, input: JsonObject, connection: LocalProviderConnection): String {
+        if (name == "analyze_image" || name == "ocr_image") {
+            val image = resolveImageSource(projectId, input)
+            if (name == "ocr_image") {
+                val language = input.strOrNull("language")?.takeIf { it.isNotBlank() }
+                val languagePart = if (language != null) " (expected language: $language)" else ""
+                val prompt = "Transcribe ALL text visible in this image (${image.third}) verbatim$languagePart. Preserve line breaks and reading order. Output only the transcription, with no commentary. Mark illegible runs as [illegible]."
+                return callVisionLocal(connection, prompt, listOf(image))
+            }
+            val question = input.strOrNull("question")?.takeIf { it.isNotBlank() }?.take(1000)
+                ?: "Describe this image in detail: what it shows, any text, objects, layout, and notable details."
+            return callVisionLocal(connection, "Image source: ${image.third}\nQuestion: $question", listOf(image))
+        }
+        if (name == "read_pdf") {
+            val pathValue = input.strOrNull("path")?.takeIf { it.isNotBlank() }
+            val urlValue = input.strOrNull("url")?.takeIf { it.isNotBlank() }
+            if ((pathValue == null) == (urlValue == null)) throw IllegalArgumentException("Provide exactly one of path or url.")
+            val bytes: ByteArray
+            val label: String
+            if (pathValue != null) {
+                val path = cleanPath(JsonPrimitive(pathValue))
+                val file = findFile(projectId, path) ?: throw IllegalArgumentException("File not found: $path")
+                bytes = decodeStoredBinary(file.str("content"), path)
+                label = path
+            } else {
+                label = urlValue!!
+                bytes = fetchBinaryBytes(label, "pdf")
+            }
+            val maxPages = (jsonIntOrNull(input, "maxPages") ?: 10).coerceIn(1, 20)
+            val (pages, rawText) = extractPdfTextContent(bytes)
+            val text = rawText.lines().joinToString("\n") { it.replace(Regex("[ \\t]+"), " ").trim() }.trim()
+            val truncated = pages > maxPages || text.length > 60_000
+            val note = if (text.length < 20) "\n\nNote: little or no text layer was found. This looks like a scanned/image PDF; render pages to images and use ocr_image for those." else ""
+            return "PDF: $label\nPages: $pages${if (truncated) " (output truncated)" else ""}\n\n${text.take(60_000)}$note"
+        }
+        throw IllegalArgumentException("Unknown media tool: $name")
+    }
+
+    private fun tryInflatePdfStream(raw: ByteArray): ByteArray? {
+        return try {
+            InflaterInputStream(ByteArrayInputStream(raw)).use { it.readBytes() }
+        } catch (error: Exception) {
+            null
+        }
+    }
+
+    private fun parseLiteralString(content: String, start: Int): Pair<String, Int> {
+        val out = StringBuilder()
+        var index = start + 1
+        var depth = 1
+        while (index < content.length && depth > 0) {
+            val ch = content[index]
+            when {
+                ch == '\\' && index + 1 < content.length -> {
+                    val next = content[index + 1]
+                    when (next) {
+                        'n' -> { out.append('\n'); index += 2 }
+                        'r' -> { out.append('\r'); index += 2 }
+                        't' -> { out.append('\t'); index += 2 }
+                        'b' -> { out.append(8.toChar()); index += 2 }
+                        'f' -> { out.append(12.toChar()); index += 2 }
+                        '(', ')', '\\' -> { out.append(next); index += 2 }
+                        '\n' -> index += 2
+                        '\r' -> { index += 2; if (index < content.length && content[index] == '\n') index += 1 }
+                        in '0'..'7' -> {
+                            var end = index + 1
+                            var value = 0
+                            var digits = 0
+                            while (end < content.length && digits < 3 && content[end] in '0'..'7') {
+                                value = value * 8 + (content[end] - '0')
+                                end += 1; digits += 1
+                            }
+                            out.append(value.toChar())
+                            index = end
+                        }
+                        else -> { out.append(next); index += 2 }
+                    }
+                }
+                ch == '(' -> { depth += 1; out.append(ch); index += 1 }
+                ch == ')' -> {
+                    depth -= 1
+                    if (depth > 0) out.append(ch)
+                    index += 1
+                }
+                else -> { out.append(ch); index += 1 }
+            }
+        }
+        return out.toString() to index
+    }
+
+    private fun decodeHexPdfString(hex: String): String {
+        val cleaned = hex.replace(Regex("\\s+"), "")
+        if (cleaned.isEmpty()) return ""
+        val padded = if (cleaned.length % 2 == 1) cleaned + "0" else cleaned
+        val bytes = ByteArray(padded.length / 2)
+        for (i in bytes.indices) {
+            bytes[i] = padded.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: 0
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            val decoded = bytes.decodeToString(Charsets.UTF_16BE)
+            return if (decoded.isNotEmpty() && decoded[0].code == 0xFEFF) decoded.substring(1) else decoded
+        }
+        return bytes.decodeToString(Charsets.ISO_8859_1)
+    }
+
+    private fun extractTextOperators(content: String): String {
+        val out = StringBuilder()
+        var index = 0
+        while (index < content.length) {
+            val ch = content[index]
+            when {
+                ch == '(' -> {
+                    val (text, next) = parseLiteralString(content, index)
+                    var look = next
+                    while (look < content.length && content[look].isWhitespace()) look += 1
+                    when {
+                        content.startsWith("Tj", look) -> { out.append(text); index = look + 2 }
+                        look < content.length && (content[look].code == 39 || content[look].code == 34) -> { out.append('\n').append(text); index = look + 1 }
+                        else -> index = next
+                    }
+                }
+                ch == '<' && index + 1 < content.length && content[index + 1] != '<' -> {
+                    val end = content.indexOf('>', index)
+                    if (end < 0) {
+                        index = content.length
+                    } else {
+                        var look = end + 1
+                        while (look < content.length && content[look].isWhitespace()) look += 1
+                        if (content.startsWith("Tj", look)) {
+                            out.append(decodeHexPdfString(content.substring(index + 1, end)))
+                            index = look + 2
+                        } else {
+                            index = end + 1
+                        }
+                    }
+                }
+                ch == '[' -> {
+                    val sb = StringBuilder()
+                    var depth = 1
+                    var cursor = index + 1
+                    while (cursor < content.length && depth > 0) {
+                        when (content[cursor]) {
+                            '(' -> {
+                                val (text, next) = parseLiteralString(content, cursor)
+                                sb.append(text)
+                                cursor = next
+                            }
+                            '<' -> {
+                                if (cursor + 1 < content.length && content[cursor + 1] == '<') {
+                                    depth += 1; cursor += 2
+                                } else {
+                                    val end = content.indexOf('>', cursor)
+                                    if (end < 0) { cursor = content.length } else { sb.append(decodeHexPdfString(content.substring(cursor + 1, end))); cursor = end + 1 }
+                                }
+                            }
+                            '[' -> { depth += 1; cursor += 1 }
+                            ']' -> { depth -= 1; cursor += 1 }
+                            else -> cursor += 1
+                        }
+                    }
+                    var look = cursor
+                    while (look < content.length && content[look].isWhitespace()) look += 1
+                    if (content.startsWith("TJ", look)) {
+                        out.append(sb)
+                        index = look + 2
+                    } else {
+                        index = cursor
+                    }
+                }
+                ch == 'T' && index + 1 < content.length && content[index + 1] == '*' -> {
+                    out.append('\n')
+                    index += 2
+                }
+                else -> index += 1
+            }
+        }
+        return out.toString()
+    }
+
+    private fun extractPdfTextContent(bytes: ByteArray): Pair<Int, String> {
+        val latin = bytes.decodeToString(Charsets.ISO_8859_1)
+        val pageCount = Regex("/Type\\s*/Page(?![A-Za-z])").findAll(latin).count().coerceAtLeast(1)
+        val texts = mutableListOf<String>()
+        for (match in Regex("stream\\r?\\n(.*?)\\r?\\nendstream", RegexOption.DOT_MATCHES_ALL).findAll(latin)) {
+            val raw = match.groupValues[1].toByteArray(Charsets.ISO_8859_1)
+            val decoded = tryInflatePdfStream(raw) ?: raw
+            val content = decoded.decodeToString(Charsets.ISO_8859_1)
+            val text = extractTextOperators(content)
+            if (text.isNotBlank()) texts.add(text)
+        }
+        return pageCount to texts.joinToString("\n")
+    }
+
+    private fun createLocalPdfBytes(title: String, content: String): ByteArray {
+        fun escapePdf(value: String): String = buildString {
+            for (raw in value) {
+                val ch = if (raw.code in 0x20..0x7E) raw else '?'
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '(' -> append("\\(")
+                    ')' -> append("\\)")
+                    else -> append(ch)
+                }
+            }
+        }
+        fun wrapLocal(line: String): List<String> {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) return listOf("")
+            val result = mutableListOf<String>()
+            var current = ""
+            for (word in trimmed.split(Regex("\\s+"))) {
+                if (word.length > 85) {
+                    if (current.isNotEmpty()) { result.add(current); current = "" }
+                    var start = 0
+                    while (start < word.length) {
+                        result.add(word.substring(start, minOf(start + 85, word.length)))
+                        start += 85
+                    }
+                    continue
+                }
+                if (current.isEmpty()) current = word
+                else if (current.length + 1 + word.length <= 85) current = "$current $word"
+                else { result.add(current); current = word }
+            }
+            if (current.isNotEmpty()) result.add(current)
+            return result.ifEmpty { listOf("") }
+        }
+        val allLines = mutableListOf<String>()
+        if (title.isNotBlank()) { allLines.add(title.trim()); allLines.add("") }
+        content.replace("\r\n", "\n").replace("\r", "\n").split("\n").forEach { allLines.addAll(wrapLocal(it)) }
+        val pages = allLines.chunked(43).ifEmpty { listOf(listOf("")) }
+        val objects = mutableMapOf<Int, String>()
+        val pageRefs = mutableListOf<Int>()
+        val contentRefs = mutableListOf<Int>()
+        var nextRef = 4
+        for (page in pages) {
+            pageRefs.add(nextRef); contentRefs.add(nextRef + 1); nextRef += 2
+        }
+        objects[1] = "<< /Type /Catalog /Pages 2 0 R >>"
+        objects[2] = "<< /Type /Pages /Kids [${pageRefs.joinToString(" ") { "$it 0 R" }}] /Count ${pages.size} >>"
+        objects[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+        pages.forEachIndexed { pageIndex, lines ->
+            val pageRef = pageRefs[pageIndex]
+            val contentRef = contentRefs[pageIndex]
+            objects[pageRef] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents $contentRef 0 R /Resources << /Font << /F1 3 0 R >> >> >>"
+            val commands = buildString {
+                append("BT /F1 11 Tf 15 TL 64 728 Td")
+                lines.forEach { append("\n(").append(escapePdf(it)).append(") Tj T*") }
+                append("\nET")
+            }
+            objects[contentRef] = "<< /Length ${commands.toByteArray(Charsets.ISO_8859_1).size} >>\nstream\n$commands\nendstream"
+        }
+        val output = StringBuilder("%PDF-1.4\n")
+        val offsets = mutableListOf(0)
+        for (ref in 1 until nextRef) {
+            offsets.add(output.toString().toByteArray(Charsets.ISO_8859_1).size)
+            output.append("$ref 0 obj\n").append(objects[ref]).append("\nendobj\n")
+        }
+        val xrefStart = output.toString().toByteArray(Charsets.ISO_8859_1).size
+        output.append("xref\n0 $nextRef\n0000000000 65535 f \n")
+        for (ref in 1 until nextRef) {
+            output.append(offsets[ref].toString().padStart(10, '0')).append(" 00000 n \n")
+        }
+        output.append("trailer\n<< /Size $nextRef /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
+        return output.toString().toByteArray(Charsets.ISO_8859_1)
+    }
+
+    private suspend fun previewMediaMutation(projectId: String, name: String, input: JsonObject): JsonObject {
+        val path = defaultMediaPath(name, input)
+        val existing = findFile(projectId, path)
+        val before = existing?.str("content")?.let { if (it.startsWith("base64:")) "[binary content, ${it.length} chars]" else it }
+        val after = if (name == "generate_image") {
+            val prompt = input.str("prompt").trim()
+            if (prompt.isEmpty()) throw IllegalArgumentException("generate_image requires a prompt.")
+            val model = input.strOrNull("model")?.takeIf { it.isNotBlank() } ?: "gpt-image-1"
+            "Generate an image ($model) and save it to $path:\n\n${prompt.take(2000)}"
+        } else {
+            val content = input.str("content")
+            if (content.isBlank()) throw IllegalArgumentException("create_pdf requires non-empty content.")
+            if (content.length > 60_000) throw IllegalArgumentException("Keep PDF content under 60,000 characters per call.")
+            val title = input.strOrNull("title")?.takeIf { it.isNotBlank() }
+            val titlePart = if (title != null) " titled \"$title\"" else ""
+            "Create a PDF at $path$titlePart from this text:\n\n${content.take(4000)}"
+        }
+        val verb = if (before == null) "Create" else "Replace"
+        return buildJsonObject {
+            put("path", JsonPrimitive(path))
+            put("diff", JsonPrimitive("$verb $path\n\n$after"))
+        }
+    }
+
+    private suspend fun upsertBinaryFile(projectId: String, path: String, dataB64: String) {
+        val content = "base64:$dataB64"
+        if (content.length > 4_000_000) throw IllegalArgumentException("Generated file is too large to store in the project (over ~3 MB encoded).")
+        val existing = findFile(projectId, path)
+        if (existing != null) {
+            val map = existing.toMutableMap().apply {
+                put("content", JsonPrimitive(content))
+                put("updatedAt", JsonPrimitive(nowIso()))
+            }
+            store.put("file", existing.str("id"), JsonObject(map))
+        } else {
+            val id = newId()
+            val timestamp = nowIso()
+            store.put("file", id, buildJsonObject {
+                put("id", id); put("projectId", projectId); put("path", path); put("content", content)
+                put("createdAt", timestamp); put("updatedAt", timestamp)
+            })
+        }
+    }
+
+    private suspend fun commitMediaMutation(projectId: String, name: String, input: JsonObject, connection: LocalProviderConnection): String {
+        val path = defaultMediaPath(name, input)
+        if (name == "create_pdf") {
+            val content = input.str("content")
+            if (content.isBlank()) throw IllegalArgumentException("create_pdf requires non-empty content.")
+            val bytes = createLocalPdfBytes(input.str("title"), content)
+            upsertBinaryFile(projectId, path, Base64.encodeToString(bytes, Base64.NO_WRAP))
+            return "Created PDF $path (${bytes.size} bytes). Open it in the Files tab to preview/download."
+        }
+        if (name == "generate_image") {
+            if (connection.protocol != "openai") {
+                throw IllegalArgumentException("Image generation requires an OpenAI-compatible provider (Anthropic Messages API has no image endpoint). Switch the provider or use analyze_image/ocr_image instead.")
+            }
+            val prompt = input.str("prompt").trim().take(2000)
+            if (prompt.isEmpty()) throw IllegalArgumentException("generate_image requires a prompt.")
+            val modelRaw = input.strOrNull("model")?.trim() ?: ""
+            val model = if (Regex("^[A-Za-z0-9._-]{1,80}$").matches(modelRaw)) modelRaw else "gpt-image-1"
+            val sizeRaw = input.strOrNull("size")?.trim() ?: ""
+            val size = if (sizeRaw in setOf("1024x1024", "1024x1792", "1792x1024")) sizeRaw else "1024x1024"
+            val endpoint = "${connection.baseUrl.trimEnd('/')}/images/generations"
+            val body = buildJsonObject {
+                put("model", JsonPrimitive(model))
+                put("prompt", JsonPrimitive(prompt))
+                put("size", JsonPrimitive(size))
+                put("n", JsonPrimitive(1))
+            }.toString()
+            val (code, text) = httpPostJson(endpoint, body, mapOf("authorization" to "Bearer ${connection.apiKey}"), localImageHttpClient)
+            if (code !in 200..299) throw IllegalStateException("Image generation failed with HTTP $code: ${text.take(400)}")
+            val parsed = try {
+                localJson.parseToJsonElement(text) as? JsonObject
+            } catch (error: Exception) {
+                null
+            } ?: throw IllegalStateException("Image generation returned an unreadable response.")
+            val first = (parsed.arr("data") ?: buildJsonArray {}).firstOrNull() as? JsonObject
+                ?: throw IllegalStateException("Image generation returned no image data.")
+            val b64 = first.strOrNull("b64_json")?.takeIf { it.isNotBlank() }
+            val dataB64 = if (b64 != null) {
+                b64
+            } else {
+                val url = first.strOrNull("url")?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("Image generation returned neither base64 data nor a URL.")
+                Base64.encodeToString(fetchBinaryBytes(url, "image"), Base64.NO_WRAP)
+            }
+            upsertBinaryFile(projectId, path, dataB64)
+            return "Generated image saved to $path ($model, $size). Open it in the Files tab to view/download."
+        }
+        throw IllegalArgumentException("Unknown media mutation: $name")
     }
 }
