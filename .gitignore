@@ -72,3 +72,6 @@ reverse-api-engineer/
 # One-off audit/PR artifacts (superseded by PROJECT_AUDIT.md)
 pr29*.json
 impeccable-*.md
+
+# Next.js generated types
+next-env.d.ts
