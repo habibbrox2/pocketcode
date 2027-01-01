@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent } from "react";
+import { isValidElement, useEffect, useMemo, useRef, useState } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -45,6 +45,12 @@ import { useSpeechRecognition } from "@/lib/use-speech-recognition";
 import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
 import { assistantLabel } from "@/lib/assistant-label";
+import { CodeBlock } from "./affectui/code-block";
+import { MessageActions } from "./affectui/message-actions";
+import { SegmentedControl } from "./affectui/segmented-control";
+import { ThinkingLoader } from "./affectui/thinking-loader";
+import { ToolCallCard, ToolCallGroup } from "./affectui/tool-call-card";
+import { formatThoughtDuration, mapToolCallStatus, toolCallSummary, toolRetryRunId } from "@/lib/chat-tool-display";
 import { VideoRecorder } from "./video-recorder";
 import type { ChatSelection } from "@/lib/chat-selection";
 import { buildChatSuggestions } from "@/lib/chat-suggestions";
@@ -79,8 +85,33 @@ function InlineChart({ source }: { source: string }) {
   return <figure className="inline-chart"><figcaption>{spec!.title ?? "Model-supplied chart"}</figcaption><div className={spec!.type === "bar-horizontal" ? "horizontal" : "vertical"}>{data.map((item, index) => <div className="chart-item" key={`${item.label}-${index}`}><span>{item.label}</span><div className="chart-track"><i style={{ width: `${Math.max(2, Math.abs(Number(item.value)) / maximum * 100)}%` }} /></div><strong>{Number(item.value).toLocaleString()}</strong></div>)}</div><small>Local visualization of the model’s JSON chart spec. Values are not independently verified.</small></figure>;
 }
 
+function markdownNodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(markdownNodeText).join("");
+  if (isValidElement(node)) return markdownNodeText((node.props as { children?: ReactNode }).children);
+  return "";
+}
+
+/**
+ * Fenced code blocks render through the affectUI CodeBlock (header with
+ * language + copy button, capped height). Replacing <pre> — rather than
+ * guessing block-vs-inline from the <code> props — keeps inline code on
+ * the plain markdown styling exactly as before.
+ */
+function MarkdownPre({ children }: { children?: ReactNode }) {
+  const child = Array.isArray(children)
+    ? children.find((item) => isValidElement(item))
+    : isValidElement(children) ? children : null;
+  if (!child) return <pre>{children}</pre>;
+  const props = child.props as { className?: string; children?: ReactNode };
+  const language = /language-([\w-]+)/.exec(props.className ?? "")?.[1];
+  return <CodeBlock code={markdownNodeText(props.children)} language={language} maxHeight={420} />;
+}
+
+const markdownComponents = { pre: MarkdownPre };
+
 function RichMarkdown({ content, visualizations }: { content: string; visualizations: boolean }) {
-  if (!visualizations || !content.includes("```chart")) return <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>;
+  if (!visualizations || !content.includes("```chart")) return <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{content}</ReactMarkdown>;
   const parts: Array<{ text?: string; chart?: string }> = [];
   let cursor = 0;
   for (const match of content.matchAll(/```chart\s*([\s\S]*?)```/g)) {
@@ -89,24 +120,31 @@ function RichMarkdown({ content, visualizations }: { content: string; visualizat
     parts.push({ chart: match[1] }); cursor = index + match[0].length;
   }
   if (cursor < content.length) parts.push({ text: content.slice(cursor) });
-  return <>{parts.map((part, index) => part.chart !== undefined ? <InlineChart key={index} source={part.chart} /> : <ReactMarkdown key={index} remarkPlugins={[remarkGfm]}>{part.text}</ReactMarkdown>)}</>;
+  return <>{parts.map((part, index) => part.chart !== undefined ? <InlineChart key={index} source={part.chart} /> : <ReactMarkdown key={index} remarkPlugins={[remarkGfm]} components={markdownComponents}>{part.text}</ReactMarkdown>)}</>;
 }
 
-function ToolMessage({ message }: { message: MessageDTO }) {
+/**
+ * One tool execution as an affectUI ToolCallCard. Returns the card element
+ * directly (not a wrapper component) so ToolCallGroup can read each card's
+ * status/duration props and fold the whole group into one summary line.
+ */
+function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, onRetry?: (runId: string) => void) {
   const name = message.toolName ?? "unknown_tool";
+  const displayStatus = mapToolCallStatus(message.status);
+  const startedAt = Date.parse(message.createdAt);
   return (
-    <details className={`tool-message status-${message.status}`}>
-      <summary>
-        <span className="tool-icon"><ToolIcon name={name} /></span>
-        <div><strong>{name}</strong><span>{message.status.replaceAll("_", " ")}</span></div>
-        {message.status === "running" ? <LoaderCircle className="spin" size={15} /> : message.status === "failed" || message.status === "rejected" ? <CircleAlert size={15} /> : message.status === "awaiting_approval" ? <ShieldCheck size={15} /> : <Check size={15} />}
-        <ChevronDown className="details-chevron" size={14} />
-      </summary>
-      <div className="tool-detail">
-        <span>INPUT</span><pre>{JSON.stringify(message.toolInput ?? {}, null, 2)}</pre>
-        <span>OUTPUT</span><pre>{message.toolOutput ?? "Waiting for tool output…"}</pre>
-      </div>
-    </details>
+    <ToolCallCard
+      key={message.id}
+      name={name}
+      summary={toolCallSummary(message.status)}
+      icon={<ToolIcon name={name} />}
+      status={displayStatus}
+      args={message.toolInput ?? undefined}
+      result={displayStatus === "error" ? undefined : (message.toolOutput ?? undefined)}
+      error={displayStatus === "error" ? (message.toolOutput ?? "The tool call failed.") : undefined}
+      startedAt={Number.isFinite(startedAt) ? startedAt : undefined}
+      onRetry={retryRunId && onRetry ? () => onRetry(retryRunId) : undefined}
+    />
   );
 }
 
@@ -234,6 +272,7 @@ export function ChatView({
   const [projectPicker, setProjectPicker] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [liveVoice, setLiveVoice] = useState(false);
   const liveVoiceRef = useRef(false);
   const liveListeningRef = useRef(false);
@@ -248,6 +287,10 @@ export function ChatView({
   const messages = useMemo(() => session.messages ?? [], [session.messages]);
   const pending = session.pendingActions ?? [];
   const latestRun = session.runs?.[0];
+  const latestAssistant = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
+  const runDurationById = new Map((session.runs ?? []).map((run) => [run.id, run.durationMs]));
+  const runningTool = [...messages].reverse().find((message) => message.role === "tool" && mapToolCallStatus(message.status) === "running");
+  const thinkingPhases = ["Thinking", ...(runningTool?.toolName ? [`Running ${runningTool.toolName}`] : []), "Writing response"];
   const chatSuggestions = useMemo(
     () => buildChatSuggestions({ project, session, usage: suggestionUsage }),
     [project, session, suggestionUsage],
@@ -421,8 +464,6 @@ export function ChatView({
   };
 
   const mode = selection?.mode ?? "fast";
-  const modeLabel = mode === "fast" ? "Fast" : mode === "reasoning" ? "Reasoning" : "Direct";
-  const toggleMode = () => onSelectionChange?.({ mode: mode === "fast" ? "reasoning" : mode === "reasoning" ? "direct" : "fast" });
 
   const dictate = () => {
     if (speech.listening) { speech.stop(); return; }
@@ -439,17 +480,23 @@ export function ChatView({
 
   const voicePreset = () => ({ rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset]);
 
-  const speakLatest = async () => {
-    if (speaking) { await stopDeviceSpeech(); setSpeaking(false); return; }
+  const stopSpeakingMessage = async () => {
+    await stopDeviceSpeech().catch(() => undefined);
+    setSpeaking(false);
+    setSpeakingId(null);
+  };
+
+  /** Read one assistant message aloud (wired to the affectUI MessageActions speak button). */
+  const speakMessage = async (message: MessageDTO) => {
     if (!isDeviceSpeechAvailable()) { notify("Speech synthesis is unavailable on this device.", true); return; }
-    const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
-    if (!latest) { notify("There is no assistant response to read yet."); return; }
-    const text = speakText(latest.content);
+    if (speakingId === message.id) { await stopSpeakingMessage(); return; }
+    await stopDeviceSpeech().catch(() => undefined);
     const preset = voicePreset();
     setSpeaking(true);
+    setSpeakingId(message.id);
     try {
       await speakDeviceText({
-        text,
+        text: speakText(message.content),
         language: preferences.voiceLanguage,
         pitch: preset[0],
         rate: preset[1] * preferences.speechRate,
@@ -458,7 +505,20 @@ export function ChatView({
       notify(error instanceof Error ? error.message : "Speech synthesis failed.", true);
     } finally {
       setSpeaking(false);
+      setSpeakingId((current) => (current === message.id ? null : current));
     }
+  };
+
+  const handleMessageSpeak = (message: MessageDTO, playing: boolean) => {
+    if (playing) void speakMessage(message);
+    else if (speakingId === message.id) void stopSpeakingMessage();
+  };
+
+  const speakLatest = async () => {
+    if (speaking) { await stopSpeakingMessage(); return; }
+    const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
+    if (!latest) { notify("There is no assistant response to read yet."); return; }
+    await speakMessage(latest);
   };
 
   const stopLiveVoice = () => {
@@ -469,6 +529,7 @@ export function ChatView({
     speech.stop();
     void stopDeviceSpeech().catch(() => undefined);
     setSpeaking(false);
+    setSpeakingId(null);
   };
 
   function beginLiveListening() {
@@ -512,6 +573,7 @@ export function ChatView({
       liveSpeakingRef.current = true;
       const preset = voicePreset();
       setSpeaking(true);
+      setSpeakingId(latest.id);
       speakDeviceText({
         text: speakText(latest.content),
         language: preferences.voiceLanguage,
@@ -522,6 +584,7 @@ export function ChatView({
         .finally(() => {
           liveSpeakingRef.current = false;
           setSpeaking(false);
+          setSpeakingId((current) => (current === latest.id ? null : current));
           if (liveVoiceRef.current) beginLiveListening();
         });
       return;
@@ -571,7 +634,7 @@ export function ChatView({
   };
 
   return (
-    <div className="chat-view">
+    <div className="chat-view" data-theme="dark">
       <div className="chat-control-bar" aria-label="Model, mode and context controls">
         <div className="chat-control-wrap chat-control-model">
           <button type="button" className="chat-control-button" onClick={openModelPicker} disabled={!provider || busy} aria-haspopup="true" aria-expanded={isModelPickerOpen} aria-label={`Model: ${activeModel || "Select model"}. Tap to change model`}><Cpu size={15} /><span>Model: {activeModel || "Select model"}</span><ChevronDown size={14} /></button>
@@ -580,7 +643,16 @@ export function ChatView({
             {modelsLoading ? <div className="model-picker-status"><LoaderCircle className="spin" size={14} /> Loading models…</div> : filteredModels.length ? filteredModels.map((item) => <button key={item} type="button" aria-current={item === activeModel ? "true" : undefined} aria-label={`Select model ${item}`} className={item === activeModel ? "active" : ""} onClick={() => chooseModel(item)}><span>{item}</span>{item === activeModel && <Check size={14} />}</button>) : <div className="model-picker-status">No models match. Add one in provider settings.</div>}
           </div>}
         </div>
-        <button type="button" className={`chat-mode-pill${mode === "reasoning" ? " active" : ""}`} onClick={toggleMode} disabled={busy} aria-pressed={mode === "reasoning"} aria-label={`Mode: ${modeLabel}. Tap to switch between Fast, Reasoning, and Direct`}>{modeLabel}</button>
+        <SegmentedControl
+          className="chat-mode-segmented"
+          aria-label="Chat mode: Fast, Reasoning, or Direct"
+          size="sm"
+          variant="tray"
+          disabled={busy}
+          value={mode}
+          options={[{ value: "fast", label: "Fast" }, { value: "reasoning", label: "Reasoning" }, { value: "direct", label: "Direct" }]}
+          onChange={(value) => onSelectionChange?.({ mode: value })}
+        />
         <div className="chat-control-wrap chat-control-context">
           <button type="button" className="chat-control-button" onClick={() => setOpenMenu(isContextPickerOpen ? null : "context")} disabled={busy} aria-haspopup="true" aria-expanded={isContextPickerOpen} aria-label={`Context: ${project.name}. Tap to switch context`}><span>Context: {project.name}</span><ChevronDown size={14} /></button>
           {isContextPickerOpen && <div className="model-picker-menu chat-control-menu context-picker-menu" aria-label="Select context">{(projects?.length ? projects : [project]).map((item) => <button key={item.id} type="button" aria-current={item.id === project.id ? "true" : undefined} aria-label={`Select context ${item.name}`} className={item.id === project.id ? "active" : ""} onClick={async () => { setOpenMenu(null); if (item.id !== project.id) await onSelectContext?.(item.id); }}><span>{item.name}</span>{item.id === project.id && <Check size={14} />}</button>)}</div>}
@@ -636,21 +708,20 @@ export function ChatView({
     }
   }
   return groups.map((group, gi) => group.kind === "tool" ? (
-    <details key={`tool-group-${gi}`} className="tool-timeline" open>
-      <summary><Wrench size={14} /> Tool execution timeline · {group.items.length} step{group.items.length === 1 ? "" : "s"}</summary>
-      <div className="tool-timeline-items">{group.items.map((m) => <ToolMessage key={m.id} message={m} />)}</div>
-    </details>
+    <ToolCallGroup key={`tool-group-${gi}`} className="tool-timeline" defaultOpen={group.items.some((m) => mapToolCallStatus(m.status) !== "success")}>
+      {group.items.map((m) => toolCallCardForMessage(m, toolRetryRunId(m, latestRun), onRetry))}
+    </ToolCallGroup>
   ) : (
-    <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`}>
+    <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`} data-ui-message={group.items[0].role === "assistant" ? "true" : undefined}>
       <div className="message-avatar">{group.items[0].role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
       <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : replyLabel}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}>
               {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
               <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
-              <figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div></div>
+              <figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}{group.items[0].id === latestAssistant?.id && group.items[0].runId && formatThoughtDuration(runDurationById.get(group.items[0].runId)) ? <div className="thought-line"><ThinkingLoader done size="sm" variant="plain" doneLabel={formatThoughtDuration(runDurationById.get(group.items[0].runId)) ?? undefined} /></div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div>{group.items[0].role === "assistant" ? <MessageActions text={group.items[0].content} actions={group.items[0].id === latestAssistant?.id && group.items[0].runId ? ["copy", "regenerate", "speak"] : ["copy", "speak"]} regenerating={busy && group.items[0].id === latestAssistant?.id} onRegenerate={group.items[0].runId ? () => onRetry(group.items[0].runId as string) : undefined} speaking={speakingId === group.items[0].id} onSpeak={(playing) => handleMessageSpeak(group.items[0], playing)} /> : null}</div>
     </article>
   ));
 })()}
-          {busy && <div className="agent-working"><span className="working-mark"><LoaderCircle className="spin" size={17} /></span><div><strong>Harness is working</strong><p>Waiting on the model or executing a read-only tool. New tool evidence appears as it is committed.</p></div></div>}
+          {busy && <div className="agent-working-tlc"><ThinkingLoader phases={thinkingPhases} loop interval={2400} /></div>}
           {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p><button className="button button-ghost small" onClick={() => onRetry(latestRun.id)}><RotateCcw size={14} /> Retry</button></div></div>}
         </div>}
       </div>
