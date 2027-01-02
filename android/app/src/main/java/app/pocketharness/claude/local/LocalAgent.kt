@@ -1593,7 +1593,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
     }
 
-    private fun loadProjectFilesLocal(projectId: String): List<Pair<String, String>> {
+    private suspend fun loadProjectFilesLocal(projectId: String): List<Pair<String, String>> {
         val files = store.list("file").filter { it.str("projectId") == projectId }.sortedBy { it.str("path") }
         if (files.size > SANDBOX_MAX_SYNC_FILES) {
             throw IllegalStateException("Project has ${files.size} files; the CodeSandbox sync limit is $SANDBOX_MAX_SYNC_FILES.")
@@ -3876,7 +3876,7 @@ class LocalAgentEngine(private val store: LocalStore) {
      * analyze images, or write files — so it can pick the right model
      * itself (mirrors the web runListMediaModels report).
      */
-    private fun runListMediaModelsLocal(input: JsonObject, calling: LocalProviderConnection): String {
+    private suspend fun runListMediaModelsLocal(input: JsonObject, calling: LocalProviderConnection): String {
         val kindRaw = input.strOrNull("kind")?.trim() ?: "all"
         val kind = if (kindRaw in setOf("image", "video", "vision", "all")) kindRaw else "all"
         val rows = store.list("provider")
@@ -4353,7 +4353,7 @@ class LocalAgentEngine(private val store: LocalStore) {
      * Anthropic/text-only session with Agnes AI configured gets
      * agnes-image-2.5-flash). Null when nothing qualifies.
      */
-    private fun resolveMediaConnectionLocal(kind: String, preferredProviderId: String?, explicitModel: String?): ResolvedMedia? {
+    private suspend fun resolveMediaConnectionLocal(kind: String, preferredProviderId: String?, explicitModel: String?): ResolvedMedia? {
         val candidates = store.list("provider")
             .map { store.connection(it) }
             .filter { kind == "vision" || it.protocol == "openai" }
