@@ -46,9 +46,35 @@ function preferenceScore(kind: MediaKind, id: string): number {
   const m = id.toLowerCase();
   const nums = m.match(/\d+(?:\.\d+)?/g) ?? [];
   let score = nums.reduce((sum, n) => sum + Number.parseFloat(n), 0);
-  if (kind === "image" && (m.includes("gpt-image") || m.includes("agnes-image"))) score += 5;
-  if (kind === "video" && m.includes("agnes-video")) score += 5;
+  // Family preference: current flagship generation families first
+  // (gpt-image / agnes-image / nano-banana / grok-imagine, verified
+  // against official provider docs, December 2026).
+  if (kind === "image") {
+    if (m.includes("gpt-image-2")) score += 8;
+    else if (m.includes("gpt-image")) score += 6;
+    if (m.includes("agnes-image")) score += 6;
+    if (m.includes("nano-banana")) score += 5;
+    if (m.includes("grok-imagine-image")) score += 4;
+    if (m.includes("imagen")) score += 3;
+    if (m.includes("flux")) score += 3;
+    if (m.includes("dall-e")) score += 1;
+    if (m.includes("mini") || m.includes("lite")) score -= 0.5;
+  }
+  if (kind === "video") {
+    if (m.includes("agnes-video")) score += 6;
+    if (m.includes("grok-imagine-video")) score += 5;
+    if (m.includes("veo")) score += 3;
+    if (m.includes("sora")) score += 2;
+  }
   if (m.includes("flash")) score += 0.5;
+  // Retired families sink to the bottom (still usable when they are the
+  // only match, e.g. a third-party host that still serves dall-e-3):
+  // dall-e-2/3 retired 2026-05, gpt-image-1 shut down 2026-10,
+  // gpt-image-1.5 + chatgpt-image-latest shutdown announced 2026-12,
+  // Sora Videos API shut down 2026-09, Imagen 1-3 replaced by Nano Banana.
+  if (/dall-e-\d|gpt-image-1(?:[.]|-|$)|chatgpt-image-latest|sora-\d/.test(m)) score -= 8;
+  if (/imagen-[123](?:[^0-9]|$)/.test(m)) score -= 8;
+  if (/(^|[-_])(preview|beta|experimental|legacy|deprecated)([-_]|$)/.test(m)) score -= 2;
   return score;
 }
 
@@ -64,28 +90,64 @@ export function pickMediaModel(models: string[], kind: MediaKind, explicit?: str
   if (wanted && modelMatchesKind(kind, wanted)) return wanted;
   const matches = cleaned.filter((m) => modelMatchesKind(kind, m));
   if (!matches.length) return null;
-  matches.sort((a, b) => preferenceScore(kind, b) - preferenceScore(kind, a) || a.localeCompare(b));
+  // Stable sort: score ties keep input order (curated catalogs are preference-ordered).
+  matches.sort((a, b) => preferenceScore(kind, b) - preferenceScore(kind, a));
   return matches[0];
 }
 
-/** Well-known media models per provider host, usable without a /models fetch. */
-export const KNOWN_MEDIA_MODELS: Record<string, MediaKind[]> = {
-  "agnes-ai.com": ["image", "video"],
-};
+/**
+ * Curated media-model catalogs per provider host, verified against the
+ * providers' official documentation (December 2026):
+ * - OpenAI (developers.openai.com): gpt-image-2.6/2.5 Sunburst+Flare are
+ *   current; gpt-image-1, gpt-image-1.5, dall-e-2/3 are retired/shut down;
+ *   the Sora Videos API shut down 2026-09-24, so no OpenAI video entry.
+ * - Google (ai.google.dev): Nano Banana family (gemini-nano-banana-3,
+ *   gemini-nano-banana-2.1, gemini-3.1-flash-image, gemini-3-pro-image,
+ *   gemini-3.1-flash-lite-image, gemini-2.5-flash-image); Imagen shut down.
+ * - xAI (docs.grok.com): grok-imagine-image-2.0 current image model;
+ *   grok-imagine-video-1.5 / 1.5-lite / grok-imagine-video for video.
+ * - Agnes AI (wiki.agnes-ai.com): agnes-image-2.5-flash,
+ *   agnes-video-2.5-flash.
+ * Catalogs let selection prefer officially-current models even before a
+ * live /models fetch; discovery still runs when a host has no catalog.
+ */
+const HOST_CATALOG: Array<{ hosts: RegExp; image?: string[]; video?: string[] }> = [
+  {
+    hosts: /agnes-ai\.com/i,
+    image: ["agnes-image-2.5-flash", "agnes-image-2.1-flash", "agnes-image-2.0-flash"],
+    video: ["agnes-video-2.5-flash", "agnes-video-2.5"],
+  },
+  {
+    hosts: /api\.openai\.com/i,
+    image: ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2"],
+  },
+  {
+    hosts: /generativelanguage\.googleapis\.com/i,
+    image: ["gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3-pro-image", "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image"],
+  },
+  {
+    hosts: /api\.x\.ai|api\.grok\.com/i,
+    image: ["grok-imagine-image-2.0", "grok-imagine-image"],
+    video: ["grok-imagine-video-1.5", "grok-imagine-video-1.5-lite", "grok-imagine-video"],
+  },
+];
 
+export function curatedModelsForProvider(kind: MediaKind, baseUrl: string): string[] {
+  if (kind === "vision") return [];
+  const hit = HOST_CATALOG.find((entry) => entry.hosts.test(baseUrl));
+  return hit ? hit[kind] ?? [] : [];
+}
+
+/** Well-known media models per provider host, usable without a /models fetch. */
 export function knownModelsForProvider(kind: MediaKind, baseUrl: string): string[] {
-  if (!/agnes-ai\.com/i.test(baseUrl)) return [];
-  if (kind === "image") return ["agnes-image-2.5-flash", "agnes-image-2.1-flash", "agnes-image-2.0-flash"];
-  if (kind === "video") return ["agnes-video-2.5-flash", "agnes-video-2.5"];
-  return [];
+  return curatedModelsForProvider(kind, baseUrl);
 }
 
 /** Default media model when a provider matches but its catalog is unreachable. */
 export function defaultMediaModel(kind: MediaKind, baseUrl: string): string | null {
   const known = knownModelsForProvider(kind, baseUrl);
   if (known.length) return known[0];
-  if (kind === "image" && /api\.openai\.com/i.test(baseUrl)) return "gpt-image-1";
-  if (kind === "image" && /openrouter\.ai/i.test(baseUrl)) return "openai/gpt-5-image-mini";
+  if (kind === "image" && /api\.openai\.com/i.test(baseUrl)) return "gpt-image-2.5-flare";
   return null;
 }
 
@@ -152,11 +214,18 @@ export async function resolveMediaConnection(input: {
     return finish(usable[0], explicit);
   }
 
+  // Pass 2: the main/active model itself, when capable (no switching).
+  for (const candidate of usable) {
+    if (modelMatchesKind(input.kind, candidate.model)) return finish(candidate, candidate.model);
+  }
+  // Pass 3: officially-verified curated models for the provider host.
+  for (const candidate of usable) {
+    const known = pickMediaModel(curatedModelsForProvider(input.kind, candidate.baseUrl), input.kind);
+    if (known) return finish(candidate, known);
+  }
+  // Pass 4: live /models discovery on each provider.
   for (const candidate of usable) {
     if (input.signal?.aborted) return null;
-    if (modelMatchesKind(input.kind, candidate.model)) return finish(candidate, candidate.model);
-    const known = pickMediaModel(knownModelsForProvider(input.kind, candidate.baseUrl), input.kind);
-    if (known) return finish(candidate, known);
     try {
       const picked = pickMediaModel(await input.fetchModels(candidate), input.kind);
       if (picked) return finish(candidate, picked);

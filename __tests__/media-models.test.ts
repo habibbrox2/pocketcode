@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  curatedModelsForProvider,
   isImageGenerationModel,
   isVideoGenerationModel,
   isVisionModel,
@@ -59,7 +60,36 @@ describe("known models", () => {
   it("gives Agnes hosts image/video models without a catalog fetch", () => {
     expect(knownModelsForProvider("image", "https://apihub.agnes-ai.com/v1")[0]).toBe("agnes-image-2.5-flash");
     expect(knownModelsForProvider("video", "https://apihub.agnes-ai.com/v1")[0]).toBe("agnes-video-2.5-flash");
-    expect(knownModelsForProvider("image", "https://api.openai.com/v1")).toEqual([]);
+  });
+
+  it("carries officially-current (Dec 2026) catalogs per host", () => {
+    expect(curatedModelsForProvider("image", "https://api.openai.com/v1")[0]).toBe("gpt-image-2.6-sunburst");
+    expect(curatedModelsForProvider("image", "https://generativelanguage.googleapis.com/v1beta/openai")).toContain("gemini-nano-banana-3");
+    expect(curatedModelsForProvider("image", "https://api.x.ai/v1")).toEqual(["grok-imagine-image-2.0", "grok-imagine-image"]);
+    expect(curatedModelsForProvider("video", "https://api.x.ai/v1")[0]).toBe("grok-imagine-video-1.5");
+    // Sora shut down 2026-09-24: no OpenAI video catalog entry.
+    expect(curatedModelsForProvider("video", "https://api.openai.com/v1")).toEqual([]);
+    expect(curatedModelsForProvider("image", "https://api.example.com/v1")).toEqual([]);
+    expect(curatedModelsForProvider("vision", "https://apihub.agnes-ai.com/v1")).toEqual([]);
+  });
+});
+
+describe("scoring against retired families", () => {
+  it("ranks current gpt-image above retired gpt-image-1 and dall-e-3", () => {
+    expect(pickMediaModel(["gpt-image-1", "dall-e-3", "gpt-image-2.5-flare"], "image")).toBe("gpt-image-2.5-flare");
+    expect(pickMediaModel(["dall-e-3", "gpt-image-1"], "image")).toBe("gpt-image-1");
+  });
+
+  it("ranks Nano Banana 3 above the legacy Gemini image model", () => {
+    expect(pickMediaModel(["gemini-2.5-flash-image", "gemini-nano-banana-3"], "image")).toBe("gemini-nano-banana-3");
+  });
+
+  it("sinks shut-down Sora below current video models", () => {
+    expect(pickMediaModel(["sora-2", "grok-imagine-video-1.5"], "video")).toBe("grok-imagine-video-1.5");
+  });
+
+  it("prefers stable releases over previews when versions tie", () => {
+    expect(pickMediaModel(["agnes-image-2.5-flash-preview", "agnes-image-2.5-flash"], "image")).toBe("agnes-image-2.5-flash");
   });
 });
 
@@ -75,6 +105,28 @@ describe("resolveMediaConnection", () => {
     expect(resolved?.providerId).toBe("g");
     expect(resolved?.model).toBe("agnes-image-2.5-flash");
     expect(resolved?.switched).toBe(true);
+  });
+
+  it("uses the verified OpenAI catalog without fetching /models", async () => {
+    const openai = candidate({ baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" });
+    const resolved = await resolveMediaConnection({
+      kind: "image",
+      providers: [openai],
+      fetchModels: async () => { throw new Error("must not be called when a curated catalog exists"); },
+    });
+    expect(resolved?.model).toBe("gpt-image-2.6-sunburst");
+  });
+
+  it("prefers a curated catalog hit over another provider's discovery", async () => {
+    const custom = candidate({ id: "c", baseUrl: "https://api.example.com/v1", model: "gpt-4.1-mini" });
+    const agnes = candidate({ id: "g", name: "Agnes AI", baseUrl: "https://apihub.agnes-ai.com/v1", model: "agnes-2.0-flash" });
+    const resolved = await resolveMediaConnection({
+      kind: "image",
+      providers: [custom, agnes],
+      fetchModels: async () => ["gpt-image-1"],
+    });
+    expect(resolved?.providerId).toBe("g");
+    expect(resolved?.model).toBe("agnes-image-2.5-flash");
   });
 
   it("discovers an image model from the provider catalog", async () => {

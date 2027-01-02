@@ -419,7 +419,7 @@ export async function generateProviderImage(
     ? input.model.trim()
     : isImageGenerationModel(connection.model)
       ? connection.model
-      : "gpt-image-1";
+      : "gpt-image-2.5-flare";
   const size = (IMAGE_SIZES as readonly string[]).includes(input.size ?? "") ? (input.size as ImageSize) : "1024x1024";
   const endpoint = `${connection.baseUrl.replace(/\/+$/, "")}/images/generations`;
   const { signal: combined, cleanup } = signalWithTimeout(signal, 120_000);
@@ -465,11 +465,12 @@ export function parseVideoTask(parsed: unknown): { id: string | null; videoId: s
       : errorRaw !== null && typeof errorRaw === "object"
         ? str((errorRaw as Record<string, unknown>).message)
         : str(record.message);
+  const videoRecord = record.video !== null && typeof record.video === "object" ? (record.video as Record<string, unknown>) : {};
   return {
-    id: str(record.id) ?? str(record.task_id),
+    id: str(record.id) ?? str(record.task_id) ?? str(record.request_id),
     videoId: str(record.video_id),
     status: str(record.status),
-    url: str(record.url),
+    url: str(record.url) ?? str(videoRecord.url),
     error,
   };
 }
@@ -506,15 +507,18 @@ export async function generateProviderVideo(
   const aspectRatio = ["16:9", "9:16", "1:1", "3:4", "4:3", "21:9"].includes(input.aspectRatio ?? "") ? (input.aspectRatio as string) : "16:9";
   const base = connection.baseUrl.replace(/\/+$/, "");
   const isAgnes = /agnes-ai\.com/i.test(base);
+  const isXai = /api\.x\.ai|api\.grok\.com/i.test(base);
   const headers = { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` };
 
   const createSignal = signalWithTimeout(signal, 120_000);
   let createResponse: Response;
   try {
-    createResponse = await fetchOutbound(`${base}/videos`, {
+    createResponse = await fetchOutbound(isXai ? `${base}/videos/generations` : `${base}/videos`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ model, prompt, seconds, mode: "text", aspect_ratio: aspectRatio, ...(isAgnes ? { size: "720P" } : {}) }),
+      body: isXai
+        ? JSON.stringify({ model, prompt, duration: Number(seconds) })
+        : JSON.stringify({ model, prompt, seconds, mode: "text", aspect_ratio: aspectRatio, ...(isAgnes ? { size: "720P" } : {}) }),
       signal: createSignal.signal,
       cache: "no-store",
     }, { allowPrivate: privateOutboundAllowed("provider"), label: "Video generation endpoint" });
