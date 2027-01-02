@@ -70,7 +70,15 @@ jobs:
           CSB_API_KEY: ${{ secrets.CSB_API_KEY }}
         run: |
           cd android
-          gradle assembleDebug --no-daemon
+          set +e
+          gradle assembleDebug --no-daemon 2>&1 | tee "$RUNNER_TEMP/android-build.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "Android build failed; surfacing compiler errors as annotations."
+            grep -E "^e: |error: |FAILED|What went wrong|Execution failed" "$RUNNER_TEMP/android-build.log" | tail -10 | while IFS= read -r line; do echo "::error::${line}"; done
+            exit "$status"
+          fi
 
       - name: 📦 Upload Debug APK artifact
         uses: actions/upload-artifact@v4

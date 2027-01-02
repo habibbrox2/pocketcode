@@ -2,6 +2,12 @@ apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.android'
 apply plugin: 'kotlin-kapt'
 
+// CodeSandbox API key baked at build time (CI secret CSB_API_KEY env var,
+// or -PcsbApiKey). Empty for local builds; the runtime Settings field
+// (codeSandboxApiKey preference) still applies on top of this.
+def csbApiKey = project.hasProperty("csbApiKey") ? project.property("csbApiKey").toString() : (System.getenv("CSB_API_KEY") ?: "")
+csbApiKey = csbApiKey.replaceAll("[^A-Za-z0-9_\\-.=+/]", "")
+
 android {
     namespace = "app.pocketharness.claude"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -27,10 +33,6 @@ android {
         versionCode envVersionCode ? envVersionCode.toInteger() : 1
         versionName envVersionName ? envVersionName : "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-          // CodeSandbox API key baked at build time (CI secret or -PcsbApiKey).
-          // Empty for local builds; the runtime Settings field still applies.
-          def csbApiKey = project.hasProperty("csbApiKey") ? project.property("csbApiKey").toString() : (System.getenv("CSB_API_KEY") ?: "")
-          csbApiKey = csbApiKey.replaceAll(/[^A-Za-z0-9_\-.=+/]/, "")
           buildConfigField "String", "CSB_API_KEY", "\"${csbApiKey}\""
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
