@@ -4,6 +4,8 @@ import { messages, projects, providers, runs, sessions, toolActions } from "@/db
 import { callProvider, type ChatMode, type ProviderConnection } from "./provider";
 import type { AttachmentDTO, MessageDTO } from "./types";
 import { messageDTO } from "./records";
+import { isVisionModel, resolveMediaConnection, type MediaKind } from "./media-models";
+import { fetchProviderModels } from "./provider-models";
 import { decryptSecret } from "./secrets";
 import { connectorProviderTools, connectorToolInfo, executeConnectorTool } from "./connectors";
 import { executeExaSearch, executeWebTool, EXA_TOOLS, resolveExaApiKey, WEB_TOOLS } from "./web-tools";
@@ -111,6 +113,39 @@ function connectionFor(row: typeof providers.$inferSelect): ProviderConnection {
 }
 
 /**
+ * Resolve a (provider, model) connection able to serve a media kind,
+ * auto-switching away from the session provider when its chat model cannot
+ * (e.g. an Anthropic/text-only session with an Agnes AI provider configured
+ * gets agnes-image-2.5-flash). Returns null when nothing qualifies.
+ */
+async function resolveMedia(kind: MediaKind, preferredProviderId: string | null, explicitModel?: string, signal?: AbortSignal) {
+  const rows = await db.select().from(providers);
+  const candidates = rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    protocol: row.protocol === "anthropic" ? ("anthropic" as const) : ("openai" as const),
+    baseUrl: row.baseUrl,
+    model: row.model,
+    apiKey: decryptSecret(row.apiKeyEncrypted),
+  }));
+  candidates.sort((a, b) => (a.id === preferredProviderId ? -1 : b.id === preferredProviderId ? 1 : 0));
+  return resolveMediaConnection({
+    kind,
+    providers: candidates,
+    fetchModels: (candidate) => fetchProviderModels(candidate),
+    explicitModel,
+    signal,
+  });
+}
+
+/** Vision connection for analyze_image/ocr_image: keeps the run connection when its model can see images, else auto-switches to one that can. */
+async function visionConnection(connection: ProviderConnection, provider: typeof providers.$inferSelect, signal?: AbortSignal): Promise<ProviderConnection> {
+  if (isVisionModel(connection.model)) return connection;
+  const resolved = await resolveMedia("vision", provider.id, undefined, signal);
+  return resolved?.connection ?? connection;
+}
+
+/**
  * Direct image generation from the chat UI (no agent loop): generates one
  * image and stores it as an assistant message with the image attached, so it
  * renders inline in chat. When the session has a project, the image is also
@@ -128,7 +163,11 @@ export async function generateImageMessage(input: {
   if (!session.providerId) throw new Error("No provider is configured for this session. Add one in Settings first.");
   const [provider] = await db.select().from(providers).where(eq(providers.id, session.providerId)).limit(1);
   if (!provider) throw new Error("No provider is configured for this session. Add one in Settings first.");
-  const generated = await generateProviderImage(connectionFor(provider), input);
+  const resolved = await resolveMedia("image", provider.id, input.model);
+  const generated = await generateProviderImage(
+    resolved?.connection ?? connectionFor(provider),
+    { prompt: input.prompt, model: resolved?.model ?? input.model, size: input.size },
+  );
   const prompt = input.prompt.trim();
   const attachment: AttachmentDTO = {
     name: generatedImageName(prompt, generated.mime),
@@ -136,7 +175,7 @@ export async function generateImageMessage(input: {
     data: generated.dataB64,
     size: Buffer.from(generated.dataB64, "base64").length,
   };
-  const content = `🖼️ Generated with ${generated.model} (${generated.size})${session.projectId ? " — saved to assets/ in Files." : ""}`;
+  const content = `🖼️ Generated with ${generated.model} via ${resolved?.providerName ?? provider.name} (${generated.size})${session.projectId ? " — saved to assets/ in Files." : ""}`;
   if (session.projectId) {
     const { upsertBinaryFile } = await import("./media-tools");
     await upsertBinaryFile(session.projectId, `assets/${attachment.name}`, generated.dataB64);
@@ -284,9 +323,11 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
   const remoteTools = !directChat && preferences.networkEgress && preferences.connectorDiscovery ? await connectorProviderTools() : [];
   const webTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? WEB_TOOLS : [];
   const exaTools = !directChat && preferences.networkEgress && preferences.exaSearch && preferences.toolAccess !== "on_demand" && Boolean(resolveExaApiKey(preferences.exaApiKey)) ? EXA_TOOLS : [];
+  const anyOpenaiProvider = provider.protocol === "openai"
+    || (await db.select({ protocol: providers.protocol }).from(providers)).some((row) => row.protocol === "openai");
   const mediaTools = directChat || !hasProject ? [] : [
     ...(preferences.imageTools ? MEDIA_READ_TOOLS : []),
-    ...(preferences.imageTools && provider.protocol === "openai" ? MEDIA_MUTATION_TOOLS : []),
+    ...(preferences.imageTools && anyOpenaiProvider ? MEDIA_MUTATION_TOOLS : []),
     ...(preferences.pdfTools ? [...PDF_READ_TOOLS, ...PDF_MUTATION_TOOLS] : []),
   ];
   const researchTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? RESEARCH_TOOLS : [];
@@ -462,7 +503,12 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
                 : DATA_TOOL_NAMES.has(call.name)
                   ? await executeDataReadTool(session.projectId ?? "", call.name, call.input)
                   : MEDIA_READ_TOOL_NAMES.has(call.name)
-                    ? await executeMediaReadTool(session.projectId ?? "", call.name, call.input, { connection, signal })
+                    ? await executeMediaReadTool(session.projectId ?? "", call.name, call.input, {
+                        connection: call.name === "analyze_image" || call.name === "ocr_image"
+                          ? await visionConnection(connection, provider, signal)
+                          : connection,
+                        signal,
+                      })
                     : await executeReadTool(session.projectId ?? "", call.name, call.input);
         await db.update(messages).set({ status: "complete", toolOutput: result }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result });
@@ -617,7 +663,7 @@ export async function resolveRunActions(
     let output = "The user rejected this mutation. No files were changed.";
     let status = "rejected";
     let isError = true;
-    let toolImage: AttachmentDTO | null = null;
+    let toolMedia: AttachmentDTO | null = null;
     if (decision === "approved") {
       try {
         output = action.toolName === CODESANDBOX_TOOL_NAME
@@ -632,8 +678,18 @@ export async function resolveRunActions(
             ? await executeConnectorTool(action.toolName, action.input, signal)
             : MEDIA_MUTATING_TOOL_NAMES.has(action.toolName)
               ? await (async () => {
-                  const result = await commitMediaMutation(session.projectId ?? "", action.toolName, action.input, { connection: connectionFor(provider), signal });
-                  if (result.image) toolImage = result.image;
+                  let mediaConnection = connectionFor(provider);
+                  if (action.toolName === "generate_image" || action.toolName === "generate_video") {
+                    const resolved = await resolveMedia(
+                      action.toolName === "generate_image" ? "image" : "video",
+                      provider.id,
+                      typeof action.input.model === "string" ? action.input.model : undefined,
+                      signal,
+                    );
+                    if (resolved) mediaConnection = resolved.connection;
+                  }
+                  const result = await commitMediaMutation(session.projectId ?? "", action.toolName, action.input, { connection: mediaConnection, signal });
+                  if (result.media) toolMedia = result.media;
                   return result.text;
                 })()
               : action.toolName === VOICE_TOOL_NAME
@@ -658,7 +714,7 @@ export async function resolveRunActions(
         .set({
           status: status === "applied" ? "complete" : status,
           toolOutput: output,
-          ...(toolImage ? { attachments: [toolImage] } : {}),
+          ...(toolMedia ? { attachments: [toolMedia] } : {}),
         })
         .where(eq(messages.id, action.messageId));
     }

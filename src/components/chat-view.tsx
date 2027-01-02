@@ -137,11 +137,21 @@ function RichMarkdown({ content, visualizations }: { content: string; visualizat
  * directly (not a wrapper component) so ToolCallGroup can read each card's
  * status/duration props and fold the whole group into one summary line.
  */
+/** Heuristic: in Assistant mode, obvious "make an image of…" messages become image-generation requests. */
+function isImageGenerationRequest(text: string): boolean {
+  return /\b(generate|create|make|draw|paint|design|render)\b[^.\n]{0,60}\b(image|photo|picture|illustration|drawing|artwork|painting)\b/i.test(text)
+    || /\b(an?|the)\s+(image|photo|picture|illustration)\s+(of|showing|with)\b/i.test(text)
+    || /\bdraw\s+(me|a|an|the)\b/i.test(text)
+    || /(ছবি|ইমেজ)\s*(তৈরি|বানাও|বানিয়ে|আঁকো|আঁক|দাও|চাই)/.test(text)
+    || /একটি\s+(সুন্দর\s+)?ছবি\s+আঁক/.test(text);
+}
+
 function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, onRetry?: (runId: string) => void, onOpenImage?: (attachment: AttachmentDTO) => void) {
   const name = message.toolName ?? "unknown_tool";
   const displayStatus = mapToolCallStatus(message.status);
   const startedAt = Date.parse(message.createdAt);
-  const images = (message.attachments ?? []).filter((attachment) => attachment.mime.startsWith("image/"));
+  const mediaAttachments = (message.attachments ?? []).filter((attachment) => attachment.mime.startsWith("image/") || attachment.mime.startsWith("video/"));
+  const attachmentSrc = (attachment: AttachmentDTO) => (attachment.data.startsWith("http://") || attachment.data.startsWith("https://") ? attachment.data : `data:${attachment.mime};base64,${attachment.data}`);
   return (
     <ToolCallCard
       key={message.id}
@@ -151,15 +161,19 @@ function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, 
       status={displayStatus}
       args={message.toolInput ?? undefined}
       result={displayStatus === "error" ? undefined : (message.toolOutput ?? undefined)}
-      media={images.length ? (
+      media={mediaAttachments.length ? (
         <div className="message-attachments tool-attachments">
-          {images.map((attachment, index) => (
+          {mediaAttachments.map((attachment, index) => (
             <figure key={`${attachment.name}-${index}`}>
-              <button type="button" className="attachment-open" onClick={() => onOpenImage?.(attachment)} aria-label={`View ${attachment.name} full size`}>
-                {/* eslint-disable-next-line @next/next/no-img-element -- data-URL generated image; next/image optimization does not apply */}
-                <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
-              </button>
-              <figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption>
+              {attachment.mime.startsWith("video/") ? (
+                <video controls playsInline preload="metadata" src={attachmentSrc(attachment)} aria-label={attachment.name} />
+              ) : (
+                <button type="button" className="attachment-open" onClick={() => onOpenImage?.(attachment)} aria-label={`View ${attachment.name} full size`}>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- data-URL generated image; next/image optimization does not apply */}
+                  <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
+                </button>
+              )}
+              <figcaption>{attachment.name}{attachment.size > 0 ? ` · ${Math.round(attachment.size / 1024)} KB` : ""}</figcaption>
             </figure>
           ))}
         </div>
@@ -488,6 +502,13 @@ export function ChatView({
   const submit = () => {
     const clean = draft.trim();
     if (!clean || busy || !provider || pending.length) return;
+    if (mode === "direct" && !attachments.length && isImageGenerationRequest(clean)) {
+      setImagePrompt(clean);
+      setImageGenOpen(true);
+      setDraft("");
+      notify("Image request detected — review the prompt and tap Generate");
+      return;
+    }
     const sentAttachments = attachments;
     setDraft(""); setAttachments([]);
     sendPrompt(clean, sentAttachments);
@@ -872,17 +893,23 @@ export function ChatView({
     }
   }
   return groups.map((group, gi) => group.kind === "tool" ? (
-    <ToolCallGroup key={`tool-group-${gi}`} className="tool-timeline" defaultOpen={group.items.some((m) => mapToolCallStatus(m.status) !== "success" || (m.attachments ?? []).some((a) => a.mime.startsWith("image/")))}>
+    <ToolCallGroup key={`tool-group-${gi}`} className="tool-timeline" defaultOpen={group.items.some((m) => mapToolCallStatus(m.status) !== "success" || (m.attachments ?? []).some((a) => a.mime.startsWith("image/") || a.mime.startsWith("video/")))}>
       {group.items.map((m) => toolCallCardForMessage(m, toolRetryRunId(m, latestRun), onRetry, openImage))}
     </ToolCallGroup>
   ) : (
     <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`} data-ui-message={group.items[0].role === "assistant" ? "true" : undefined}>
       <div className="message-avatar">{group.items[0].role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
       <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : replyLabel}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}>
-              <button type="button" className="attachment-open" onClick={() => openImage(attachment)} aria-label={`View ${attachment.name} full size`}>
-              {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
-              <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
-              </button>
+              {attachment.mime.startsWith("video/") ? (
+                <video controls playsInline preload="metadata" src={attachment.data.startsWith("http://") || attachment.data.startsWith("https://") ? attachment.data : `data:${attachment.mime};base64,${attachment.data}`} aria-label={attachment.name} />
+              ) : (
+                <>
+                  <button type="button" className="attachment-open" onClick={() => openImage(attachment)} aria-label={`View ${attachment.name} full size`}>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
+                  <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
+                  </button>
+                </>
+              )}
               <figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}{group.items[0].id === latestAssistant?.id && group.items[0].runId && formatThoughtDuration(runDurationById.get(group.items[0].runId)) ? <div className="thought-line"><ThinkingLoader done size="sm" variant="plain" doneLabel={formatThoughtDuration(runDurationById.get(group.items[0].runId)) ?? undefined} /></div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div>{group.items[0].role === "assistant" ? <MessageActions text={group.items[0].content} actions={group.items[0].id === latestAssistant?.id && group.items[0].runId ? ["copy", "regenerate", "speak"] : ["copy", "speak"]} regenerating={busy && group.items[0].id === latestAssistant?.id} onRegenerate={group.items[0].runId ? () => onRetry(group.items[0].runId as string) : undefined} speaking={speakingId === group.items[0].id} onSpeak={(playing) => handleMessageSpeak(group.items[0], playing)} /> : null}</div>
     </article>
   ));

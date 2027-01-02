@@ -4,7 +4,7 @@ import { DEFAULT_APP_PREFERENCES, sanitizePreferences } from "@/lib/app-preferen
 // Only pure helpers are exercised here; keep the DB module out of the unit run.
 vi.mock("@/db", () => ({ db: {} }));
 
-import { defaultMediaPath, generatedImageName, MEDIA_MUTATING_TOOL_NAMES, parseImageGenerationResponse, sniffGeneratedImageMime } from "@/lib/media-tools";
+import { defaultMediaPath, generatedImageName, MEDIA_MUTATING_TOOL_NAMES, parseImageGenerationResponse, parseVideoTask, sniffGeneratedImageMime } from "@/lib/media-tools";
 import { createPdfBytes, extractPdfText } from "@/lib/pdf";
 
 describe("generated PDFs", () => {
@@ -38,7 +38,7 @@ describe("media tool destination paths", () => {
   });
 
   it("registers both mutating media tools", () => {
-    expect([...MEDIA_MUTATING_TOOL_NAMES].sort()).toEqual(["create_pdf", "generate_image"]);
+    expect([...MEDIA_MUTATING_TOOL_NAMES].sort()).toEqual(["create_pdf", "generate_image", "generate_video"]);
   });
 });
 
@@ -87,5 +87,20 @@ describe("image generation responses", () => {
     expect(generatedImageName("A red fox in snow!", "image/png")).toBe("generated-a-red-fox-in-snow.png");
     expect(generatedImageName("***", "image/jpeg")).toBe("generated-image.jpg");
     expect(generatedImageName("cat", "image/webp")).toBe("generated-cat.webp");
+  });
+});
+
+describe("video generation paths and tasks", () => {
+  it("slugifies generated video paths", () => {
+    expect(defaultMediaPath("generate_video", { prompt: "A car in neon rain" })).toBe("assets/generated-a-car-in-neon-rain.mp4");
+  });
+
+  it("normalizes create and poll task payloads", () => {
+    expect(parseVideoTask({ id: "task_1", video_id: "vid_1", status: "processing" })).toEqual({
+      id: "task_1", videoId: "vid_1", status: "processing", url: null, error: null,
+    });
+    expect(parseVideoTask({ status: "completed", url: "https://x/v.mp4" }).url).toBe("https://x/v.mp4");
+    expect(parseVideoTask({ status: "failed", error: { message: "boom" } }).error).toBe("boom");
+    expect(parseVideoTask(null).status).toBeNull();
   });
 });

@@ -156,3 +156,8 @@
 .image-lightbox-bar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:42vw}
 .image-lightbox-dl{display:inline-flex;align-items:center;gap:6px;color:var(--accent);text-decoration:none;font-weight:600}
 .image-lightbox-bar button{width:32px;height:32px;border:1px solid var(--line-strong);border-radius:9px;background:#1b1e20;color:var(--text);display:grid;place-items:center;cursor:pointer}
+
+/* ---- Generated videos in chat ---- */
+.message-attachments video{display:block;width:100%;max-width:320px;max-height:340px;border-radius:8px;border:1px solid var(--line);background:#000}
+.tool-attachments figure video{max-width:260px}
+.binary-preview video{max-width:100%;max-height:60vh;border-radius:8px;background:#000}
