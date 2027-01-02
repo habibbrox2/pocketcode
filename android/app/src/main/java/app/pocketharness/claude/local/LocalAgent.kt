@@ -4139,9 +4139,30 @@ class LocalAgentEngine(private val store: LocalStore) {
     private fun mediaPreferenceScoreLocal(kind: String, id: String): Double {
         val m = id.lowercase()
         var score = Regex("\\d+(?:\\.\\d+)?").findAll(m).sumOf { it.value.toDoubleOrNull() ?: 0.0 }
-        if (kind == "image" && (m.contains("gpt-image") || m.contains("agnes-image"))) score += 5
-        if (kind == "video" && m.contains("agnes-video")) score += 5
+        // Family preference (official-docs verified, Dec 2026): current
+        // flagship generation families first.
+        if (kind == "image") {
+            if (m.contains("gpt-image-2")) score += 8 else if (m.contains("gpt-image")) score += 6
+            if (m.contains("agnes-image")) score += 6
+            if (m.contains("nano-banana")) score += 5
+            if (m.contains("grok-imagine-image")) score += 4
+            if (m.contains("imagen")) score += 3
+            if (m.contains("flux")) score += 3
+            if (m.contains("dall-e")) score += 1
+            if (m.contains("mini") || m.contains("lite")) score -= 0.5
+        }
+        if (kind == "video") {
+            if (m.contains("agnes-video")) score += 6
+            if (m.contains("grok-imagine-video")) score += 5
+            if (m.contains("veo")) score += 3
+            if (m.contains("sora")) score += 2
+        }
         if (m.contains("flash")) score += 0.5
+        // Retired families sink last (dall-e retired, gpt-image-1.x shut
+        // down, Sora API shut down 2026-09, Imagen 1-3 replaced).
+        if (Regex("dall-e-\\d|gpt-image-1(?:[.]|-|$)|sora-\\d").containsMatchIn(m) || m.contains("chatgpt-image-latest")) score -= 8
+        if (Regex("imagen-[123]([^0-9]|$)").containsMatchIn(m)) score -= 8
+        if (Regex("(^|[-_])(preview|beta|experimental|legacy|deprecated)([-_]|$)").containsMatchIn(m)) score -= 2
         return score
     }
 
@@ -4149,16 +4170,37 @@ class LocalAgentEngine(private val store: LocalStore) {
         val cleaned = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val wanted = explicit?.trim()?.takeIf { it.isNotEmpty() }
         if (wanted != null && mediaModelMatchesLocal(kind, wanted)) return wanted
+        // Stable sort: score ties keep input order (catalogs are preference-ordered).
         return cleaned.filter { mediaModelMatchesLocal(kind, it) }
-            .sortedWith(compareByDescending<String> { mediaPreferenceScoreLocal(kind, it) }.thenBy { it })
+            .sortedWith(compareByDescending<String> { mediaPreferenceScoreLocal(kind, it) })
             .firstOrNull()
     }
 
+    /**
+     * Curated media-model catalogs per provider host, verified against the
+     * providers' official documentation (December 2026): OpenAI
+     * gpt-image-2.6/2.5 (gpt-image-1/dall-e retired, Sora API shut down),
+     * Google Nano Banana family (Imagen shut down), xAI grok-imagine,
+     * Agnes AI agnes-image/video 2.5-flash.
+     */
     private fun knownMediaModelsLocal(kind: String, baseUrl: String): List<String> {
-        if (!baseUrl.contains("agnes-ai.com", ignoreCase = true)) return emptyList()
-        return when (kind) {
-            "image" -> listOf("agnes-image-2.5-flash", "agnes-image-2.1-flash", "agnes-image-2.0-flash")
-            "video" -> listOf("agnes-video-2.5-flash", "agnes-video-2.5")
+        if (kind == "vision") return emptyList()
+        val lower = baseUrl.lowercase()
+        return when {
+            lower.contains("agnes-ai.com") -> when (kind) {
+                "image" -> listOf("agnes-image-2.5-flash", "agnes-image-2.1-flash", "agnes-image-2.0-flash")
+                else -> listOf("agnes-video-2.5-flash", "agnes-video-2.5")
+            }
+            lower.contains("api.openai.com") -> if (kind == "image") {
+                listOf("gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2")
+            } else emptyList()
+            lower.contains("generativelanguage.googleapis.com") -> if (kind == "image") {
+                listOf("gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3-pro-image", "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image")
+            } else emptyList()
+            lower.contains("api.x.ai") || lower.contains("api.grok.com") -> when (kind) {
+                "image" -> listOf("grok-imagine-image-2.0", "grok-imagine-image")
+                else -> listOf("grok-imagine-video-1.5", "grok-imagine-video-1.5-lite", "grok-imagine-video")
+            }
             else -> emptyList()
         }
     }
@@ -4166,8 +4208,7 @@ class LocalAgentEngine(private val store: LocalStore) {
     private fun defaultMediaModelLocal(kind: String, baseUrl: String): String? {
         val known = knownMediaModelsLocal(kind, baseUrl)
         if (known.isNotEmpty()) return known.first()
-        if (kind == "image" && baseUrl.contains("api.openai.com", ignoreCase = true)) return "gpt-image-1"
-        if (kind == "image" && baseUrl.contains("openrouter.ai", ignoreCase = true)) return "openai/gpt-5-image-mini"
+        if (kind == "image" && baseUrl.contains("api.openai.com", ignoreCase = true)) return "gpt-image-2.5-flare"
         return null
     }
 
@@ -4194,10 +4235,17 @@ class LocalAgentEngine(private val store: LocalStore) {
         )
         val explicit = explicitModel?.trim()?.takeIf { it.isNotEmpty() }
         if (explicit != null && mediaModelMatchesLocal(kind, explicit)) return finish(candidates.first(), explicit)
+        // Pass: the main/active model itself, when capable (no switching).
         for (candidate in candidates) {
             if (mediaModelMatchesLocal(kind, candidate.model)) return finish(candidate, candidate.model)
+        }
+        // Pass: officially-verified curated models for the provider host.
+        for (candidate in candidates) {
             val known = pickMediaModelLocal(knownMediaModelsLocal(kind, candidate.baseUrl), kind, null)
             if (known != null) return finish(candidate, known)
+        }
+        // Pass: live /models discovery on each provider.
+        for (candidate in candidates) {
             try {
                 val picked = pickMediaModelLocal(
                     LocalProviderClient.fetchModels(candidate.protocol, candidate.baseUrl, candidate.apiKey),
@@ -4222,10 +4270,10 @@ class LocalAgentEngine(private val store: LocalStore) {
         val obj = try { localJson.parseToJsonElement(text) as? JsonObject } catch (error: Exception) { null } ?: return null
         val errorObj = obj["error"] as? JsonObject
         return LocalVideoTask(
-            id = obj.strOrNull("id") ?: obj.strOrNull("task_id"),
+            id = obj.strOrNull("id") ?: obj.strOrNull("task_id") ?: obj.strOrNull("request_id"),
             videoId = obj.strOrNull("video_id"),
             status = obj.strOrNull("status"),
-            url = obj.strOrNull("url"),
+            url = obj.strOrNull("url") ?: (obj["video"] as? JsonObject)?.strOrNull("url"),
             error = errorObj?.strOrNull("message") ?: (obj["error"] as? JsonPrimitive)?.contentOrNull ?: obj.strOrNull("message"),
         )
     }
@@ -4257,15 +4305,24 @@ class LocalAgentEngine(private val store: LocalStore) {
         val aspect = if (aspectValue in setOf("16:9", "9:16", "1:1", "3:4", "4:3", "21:9")) aspectValue!! else "16:9"
         val base = connection.baseUrl.trimEnd('/')
         val isAgnes = base.contains("agnes-ai.com", ignoreCase = true)
-        val body = buildJsonObject {
-            put("model", JsonPrimitive(model))
-            put("prompt", JsonPrimitive(prompt))
-            put("seconds", JsonPrimitive(seconds))
-            put("mode", JsonPrimitive("text"))
-            put("aspect_ratio", JsonPrimitive(aspect))
-            if (isAgnes) put("size", JsonPrimitive("720P"))
-        }.toString()
-        val (code, text) = httpPostJson("$base/videos", body, mapOf("authorization" to "Bearer ${connection.apiKey}"), localImageHttpClient)
+        val isXai = base.contains("api.x.ai", ignoreCase = true) || base.contains("api.grok.com", ignoreCase = true)
+        val body = if (isXai) {
+            buildJsonObject {
+                put("model", JsonPrimitive(model))
+                put("prompt", JsonPrimitive(prompt))
+                put("duration", JsonPrimitive(seconds.toIntOrNull() ?: 5))
+            }.toString()
+        } else {
+            buildJsonObject {
+                put("model", JsonPrimitive(model))
+                put("prompt", JsonPrimitive(prompt))
+                put("seconds", JsonPrimitive(seconds))
+                put("mode", JsonPrimitive("text"))
+                put("aspect_ratio", JsonPrimitive(aspect))
+                if (isAgnes) put("size", JsonPrimitive("720P"))
+            }.toString()
+        }
+        val (code, text) = httpPostJson(if (isXai) "$base/videos/generations" else "$base/videos", body, mapOf("authorization" to "Bearer ${connection.apiKey}"), localImageHttpClient)
         if (code !in 200..299) throw IllegalStateException("Video generation failed with HTTP $code: ${text.take(400)}")
         val created = parseVideoTaskLocal(text) ?: throw IllegalStateException("Video generation returned an unreadable response.")
         if (created.status == "completed" && created.url != null) return Pair(created.url!!, model)
@@ -4336,7 +4393,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         val prompt = promptRaw.trim().take(2000)
         if (prompt.isEmpty()) throw IllegalArgumentException("generate_image requires a prompt.")
         val modelCandidate = modelRaw?.trim().orEmpty()
-        val model = if (Regex("^[A-Za-z0-9._-]{1,80}$").matches(modelCandidate)) modelCandidate else if (isImageGenerationModelLocal(connection.model)) connection.model else "gpt-image-1"
+        val model = if (Regex("^[A-Za-z0-9._-]{1,80}$").matches(modelCandidate)) modelCandidate else if (isImageGenerationModelLocal(connection.model)) connection.model else "gpt-image-2.5-flare"
         val sizeCandidate = sizeRaw?.trim().orEmpty()
         val size = if (sizeCandidate in setOf("1024x1024", "1024x1792", "1792x1024")) sizeCandidate else "1024x1024"
         val endpoint = "${connection.baseUrl.trimEnd('/')}/images/generations"
