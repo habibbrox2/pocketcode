@@ -23,6 +23,7 @@ import {
 import type { BootstrapDTO, FileDTO, ProjectDTO } from "@/lib/types";
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
 import { highlightCode } from "@/lib/syntax-highlight";
+import { fuzzyFileSearch } from "@/lib/file-search";
 
 function languageFor(path: string) {
   const extension = path.split(".").pop()?.toLowerCase();
@@ -90,7 +91,7 @@ export function FilesView({
   const [checkOutput, setCheckOutput] = useState("");
   const gutter = useRef<HTMLPreElement>(null);
   const selected = project.files.find((file) => file.path === selectedPath) ?? project.files[0];
-  const filtered = useMemo(() => project.files.filter((file) => file.path.toLowerCase().includes(query.toLowerCase()) || (!isBinaryFile(file) && file.content.toLowerCase().includes(query.toLowerCase()))), [project.files, query]);
+  const filtered = useMemo(() => fuzzyFileSearch(project.files, query, (file) => (isBinaryFile(file) ? null : file.content)), [project.files, query]);
   const dirty = selected ? draft !== selected.content : false;
 
   // Reset the draft when a different file (or a newer saved version) is

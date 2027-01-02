@@ -60,3 +60,16 @@
 .dashboard-continue-button:active{transform:scale(.99)}
 .project-open{transition:transform .15s ease}
 .project-open:active{transform:scale(.99)}
+
+/* Trending on GitHub (dashboard) */
+.dashboard-trending{display:flex;flex-direction:column;padding-top:2px;padding-bottom:2px}
+.trending-label{display:inline-flex;align-items:center;gap:6px}
+.trending-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 2px;text-decoration:none;color:inherit;border-top:1px solid #f1f5f9}
+.trending-row:first-child{border-top:none}
+.trending-main{min-width:0;display:flex;flex-direction:column;gap:1px}
+.trending-main strong{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trending-main small{font-size:12px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trending-meta{display:flex;align-items:center;gap:8px;flex-shrink:0;font-size:12px;color:#475569}
+.trending-meta em{font-style:normal;padding:2px 7px;border-radius:999px;background:#eef2ff;color:#4338ca;font-size:11px;font-weight:600}
+.trending-stars{display:inline-flex;align-items:center;gap:3px;font-variant-numeric:tabular-nums}
+.trending-more{display:inline-flex;align-items:center;gap:5px;padding:9px 2px 6px;font-size:13px;font-weight:600;color:#4338ca;text-decoration:none;border-top:1px solid #f1f5f9}

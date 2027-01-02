@@ -42,9 +42,9 @@ const presets: Array<{
 }> = [
   { name: "Anthropic", protocol: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", note: "Native Messages + tool_use", color: "#d97757", icon: Brain },
   { name: "OpenAI", protocol: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini", note: "Chat Completions + functions", color: "#10a37f", icon: Sparkles },
-  { name: "Google Gemini", protocol: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", note: "Gemini via OpenAI-compatible API", color: "#4285f4", icon: Globe2 },
-  { name: "OpenRouter", protocol: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4.5", note: "Gateway with many models", color: "#8b5cf6", icon: Layers },
-  { name: "Groq", protocol: "openai", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", note: "Fast hosted inference", color: "#f55036", icon: Zap },
+  { name: "Google Gemini", protocol: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", note: "Gemini API · generous free tier", color: "#4285f4", icon: Globe2 },
+  { name: "OpenRouter", protocol: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4.5", note: "Gateway with many models · free models available", color: "#8b5cf6", icon: Layers },
+  { name: "Groq", protocol: "openai", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", note: "Fast hosted inference · generous free tier", color: "#f55036", icon: Zap },
   { name: "Mistral", protocol: "openai", baseUrl: "https://api.mistral.ai/v1", model: "mistral-large-latest", note: "Mistral and Codestral", color: "#ff7000", icon: Wind },
   { name: "DeepSeek", protocol: "openai", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", note: "DeepSeek coding models", color: "#4d6bfe", icon: Bot },
   { name: "xAI Grok", protocol: "openai", baseUrl: "https://api.x.ai/v1", model: "grok-4", note: "Grok model API", color: "#111827", icon: Cpu },

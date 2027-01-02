@@ -1,6 +1,7 @@
 import type { ProviderTool } from "./provider";
 import { fetchOutboundDetailed, signalWithTimeout } from "./url-security";
 import { decodeHtmlText, fetchRemote } from "./web-tools";
+import { formatStarCount, parseTrendingHtml } from "./github-trending";
 
 /**
  * Runtime public-API pack, inspired by github.com/public-apis/public-apis:
@@ -38,6 +39,18 @@ function asString(value: unknown): string {
 
 function asNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Parse "owner/repo" (or separate owner/repo inputs) for the GitHub tools. */
+function parseRepoSlug(input: Record<string, unknown>): string {
+  const direct = strInput(input, "repo") || strInput(input, "full_name");
+  const owner = strInput(input, "owner");
+  const repo = strInput(input, "name");
+  const slug = direct || (owner && repo ? `${owner}/${repo}` : "");
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(slug)) {
+    throw new Error('Expected a GitHub repo as "owner/name" (e.g. "shikijs/shiki").');
+  }
+  return slug;
 }
 
 async function fetchJsonPublic(url: string, options: { headers?: Record<string, string>; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<unknown> {
@@ -174,6 +187,26 @@ export const PUBLIC_API_TOOLS: ProviderTool[] = [
     name: "github_repo_search",
     description: "Search public GitHub repositories (unauthenticated API): names, descriptions, stars, languages, and URLs. Optional language filter.",
     inputSchema: { type: "object", properties: { query: q, language: q, limit: limitProp }, required: ["query"], additionalProperties: false },
+  },
+  {
+    name: "github_trending",
+    description: "Today's trending GitHub repositories (github.com/trending): rank, owner/name, description, language, stars/forks, and stars gained in the period. Optional language (e.g. TypeScript, Python, Rust) and since (daily, weekly, monthly — default daily). Use for 'what's trending on GitHub' or to find hot new projects.",
+    inputSchema: { type: "object", properties: { language: q, since: q, limit: limitProp }, additionalProperties: false },
+  },
+  {
+    name: "github_repo_info",
+    description: "Detailed info for one public GitHub repo given as owner/name: description, stars, forks, license, topics, primary language, created/updated/pushed dates, homepage, open issues, default branch, and fork/archived flags. Use before recommending or installing a repo found via github_repo_search or github_trending.",
+    inputSchema: { type: "object", properties: { repo: q }, required: ["repo"], additionalProperties: false },
+  },
+  {
+    name: "github_readme",
+    description: "Fetch a public repo's README as text (owner/name, truncated to ~6000 chars). Use to learn what a project does and how to install or use it.",
+    inputSchema: { type: "object", properties: { repo: q }, required: ["repo"], additionalProperties: false },
+  },
+  {
+    name: "github_releases",
+    description: "Latest releases of a public GitHub repo (owner/name): tag, name, publish date, prerelease flag, total asset downloads, and release URL. Use to find the current version to install.",
+    inputSchema: { type: "object", properties: { repo: q, limit: limitProp }, required: ["repo"], additionalProperties: false },
   },
   {
     name: "random_user",
@@ -407,6 +440,68 @@ export async function executePublicApiTool(name: string, input: Record<string, u
     return items.map((repo, i) => {
       const meta = [`★ ${asString(repo.stargazers_count)}`, asString(repo.language), repo.fork === true ? "fork" : ""].filter(Boolean).join(" · ");
       return `${i + 1}. ${asString(repo.full_name)}\n${asString(repo.html_url)}${meta ? `\n${meta}` : ""}${asString(repo.description) ? `\n${asString(repo.description)}` : ""}`;
+    }).join("\n\n");
+  }
+
+  if (name === "github_trending") {
+    const language = strInput(input, "language");
+    const sinceRaw = strInput(input, "since").toLowerCase();
+    const since = sinceRaw === "weekly" || sinceRaw === "monthly" ? sinceRaw : "daily";
+    const limit = intInput(input, "limit", 10, 1, 25);
+    const langPath = language ? `/${encodeURIComponent(language.toLowerCase())}` : "";
+    const { text: html } = await fetchRemote(`https://github.com/trending${langPath}?since=${since}`, signal);
+    const repos = parseTrendingHtml(html, limit);
+    if (!repos.length) throw new Error("GitHub trending page returned no repositories (layout may have changed).");
+    const period = since === "daily" ? "today" : since === "weekly" ? "this week" : "this month";
+    return `Trending on GitHub (${since}${language ? ` · ${language}` : ""}):\n\n` + repos.map((repo, i) => {
+      const meta = [
+        repo.stars !== null ? `★ ${formatStarCount(repo.stars)}` : "",
+        repo.starsToday !== null ? `+${formatStarCount(repo.starsToday)} ${period}` : "",
+        repo.language ?? "",
+      ].filter(Boolean).join(" · ");
+      return `${i + 1}. ${repo.fullName}${meta ? ` (${meta})` : ""}\n${repo.url}${repo.description ? `\n${repo.description}` : ""}`;
+    }).join("\n\n");
+  }
+
+  if (name === "github_repo_info" || name === "github_readme" || name === "github_releases") {
+    const slug = parseRepoSlug(input);
+    const [owner, repoName] = slug.split("/");
+    if (name === "github_repo_info") {
+      const info = asRecord(await fetchJsonPublic(`https://api.github.com/repos/${owner}/${repoName}`, { signal }));
+      if (!info.full_name) throw new Error(`Repository ${slug} not found.`);
+      const license = asRecord(info.license);
+      const topics = asArray(info.topics).map(asString).filter(Boolean);
+      const lines = [
+        `${asString(info.full_name)} — ${asString(info.description) || "no description"}`,
+        asString(info.html_url),
+        `Stars ${asString(info.stargazers_count)} · forks ${asString(info.forks_count)} · watchers ${asString(info.watchers_count)} · open issues ${asString(info.open_issues_count)}`,
+        `Language ${asString(info.language) || "—"} · license ${asString(license.spdx_id) || "none detected"} · default branch ${asString(info.default_branch) || "—"} · size ${asString(info.size)} KB`,
+        `Created ${asString(info.created_at).slice(0, 10)} · updated ${asString(info.updated_at).slice(0, 10)} · last push ${asString(info.pushed_at).slice(0, 10)}`,
+        [info.fork === true ? "fork" : "", info.archived === true ? "archived" : "", asString(info.homepage) ? `homepage ${asString(info.homepage)}` : ""].filter(Boolean).join(" · "),
+        topics.length ? `Topics: ${topics.join(", ")}` : "",
+      ].filter(Boolean);
+      return lines.join("\n");
+    }
+    if (name === "github_readme") {
+      const readme = asRecord(await fetchJsonPublic(`https://api.github.com/repos/${owner}/${repoName}/readme`, { signal }));
+      const encoded = asString(readme.content).replace(/\s+/g, "");
+      if (!encoded) throw new Error(`No README found for ${slug}.`);
+      const bytes = Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0));
+      const text = new TextDecoder().decode(bytes).trim();
+      return `README for ${slug}:\n\n${text.slice(0, 6000)}${text.length > 6000 ? "\n…(truncated)" : ""}`;
+    }
+    const limit = intInput(input, "limit", 5, 1, 25);
+    const releases = asArray(await fetchJsonPublic(`https://api.github.com/repos/${owner}/${repoName}/releases?per_page=${limit}`, { signal })).map(asRecord);
+    if (!releases.length) return `${slug} has no published releases.`;
+    return releases.map((release, i) => {
+      const assets = asArray(release.assets).map(asRecord);
+      const downloads = assets.reduce((sum, asset) => sum + (asNumber(asset.download_count) ?? 0), 0);
+      const meta = [
+        asString(release.published_at).slice(0, 10),
+        release.prerelease === true ? "prerelease" : "",
+        downloads ? `${formatStarCount(downloads)} downloads` : "",
+      ].filter(Boolean).join(" · ");
+      return `${i + 1}. ${asString(release.tag_name)}${asString(release.name) && asString(release.name) !== asString(release.tag_name) ? ` — ${asString(release.name)}` : ""}${meta ? ` (${meta})` : ""}\n${asString(release.html_url)}`;
     }).join("\n\n");
   }
 
