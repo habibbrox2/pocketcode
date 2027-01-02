@@ -811,7 +811,7 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
                 val body = call.bodyObject()
                 val sessionId = bodyString(body, "sessionId", 80)
                 val prompt = bodyString(body, "prompt", 20_000)
-                val run = engine.startRun(sessionId, prompt, body.arr("attachments"), body.str("mode", "fast"))
+                val run = engine.startRun(sessionId, prompt, body.arr("attachments"), body.str("mode", "direct"))
                 buildJsonObject {
                     put("result", store.runDto(run))
                     put("workspace", buildBootstrap(store, engine, sessionId))

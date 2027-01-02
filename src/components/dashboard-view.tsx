@@ -3,11 +3,14 @@
 import { useEffect, useState } from "react";
 import {
   Activity, ArrowRight, Bot, FolderGit2, KeyRound, LoaderCircle,
-  MessageSquare, Plus, Server, ShieldCheck,
+  MessageSquare, Plus, Server, ShieldCheck, Star, TrendingUp,
 } from "lucide-react";
 import type { BootstrapDTO } from "@/lib/types";
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
 import { NativeCard, NativeEmpty, NativeRow, NativeSectionLabel, NativeSheet, ScreenHeader } from "./screen-ui";
+import { fetchRisingRepos, formatStarCount, type TrendingRepo } from "@/lib/github-trending";
+import { NumberTicker } from "./magicui/number-ticker";
+import { ShineBorder } from "./magicui/shine-border";
 
 export function DashboardView({
   data,
@@ -23,6 +26,17 @@ export function DashboardView({
   onOpenProvider: (provider?: any) => void;
 }) {
   const [runtime, setRuntime] = useState<{ ok: boolean; checkedAt: string } | null>(null);
+  const [trending, setTrending] = useState<TrendingRepo[] | null>(null);
+
+  // Rising repos from the last 7 days via the keyless GitHub Search API.
+  // Empty (offline/rate-limited) simply hides the section.
+  useEffect(() => {
+    let alive = true;
+    void fetchRisingRepos({ days: 7 }).then((repos) => {
+      if (alive) setTrending(repos);
+    });
+    return () => { alive = false; };
+  }, []);
   const [checking, setChecking] = useState(false);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
@@ -92,10 +106,11 @@ export function DashboardView({
               <span>
                 <strong>{continueProject?.name ?? "Active session"}</strong>
                 <small>{continueSession.title ?? "Continue your conversation"}</small>
-                <em>{continueProject?.files.length ?? 0} files · {data.providers.length} providers</em>
+                <em><NumberTicker value={continueProject?.files.length ?? 0} /> files · <NumberTicker value={data.providers.length} /> providers</em>
               </span>
               <ArrowRight size={19} />
             </button>
+            <ShineBorder duration={9} shineColor={["#ff7849", "#ffb020"]} />
           </NativeCard>
         ) : (
           <NativeEmpty icon={<MessageSquare size={28} />} title="No active session" description="Create a project to start chatting." />
@@ -110,6 +125,19 @@ export function DashboardView({
             <KeyRound size={20} /> Connect AI provider
           </button>
         </div>
+
+        {trending?.length ? (<>
+          <NativeSectionLabel><span className="trending-label"><TrendingUp size={13} /> Trending on GitHub · new this week</span></NativeSectionLabel>
+          <NativeCard className="dashboard-trending">
+            {trending.slice(0, 6).map((repo) => (
+              <a key={repo.fullName} className="trending-row" href={repo.url} target="_blank" rel="noreferrer">
+                <span className="trending-main"><strong>{repo.fullName}</strong>{repo.description && <small>{repo.description}</small>}</span>
+                <span className="trending-meta">{repo.language && <em>{repo.language}</em>}{repo.stars !== null && <span className="trending-stars"><Star size={12} /> {formatStarCount(repo.stars)}</span>}</span>
+              </a>
+            ))}
+            <a className="trending-more" href="https://github.com/trending" target="_blank" rel="noreferrer">See trending today <ArrowRight size={13} /></a>
+          </NativeCard>
+        </>) : null}
 
         <NativeSectionLabel>Recent projects</NativeSectionLabel>
         {recentProjects.length ? (
@@ -162,14 +190,14 @@ export function DashboardView({
             <span className="dashboard-runtime-icon"><ShieldCheck size={20} /></span>
             <div>
               <strong>Providers</strong>
-              <small>{data.providers.length} configured · {data.activeSession?.providerId ? "Active provider set" : "No active provider"}</small>
+              <small><NumberTicker value={data.providers.length} /> configured · {data.activeSession?.providerId ? "Active provider set" : "No active provider"}</small>
             </div>
           </div>
           <div className="dashboard-runtime-row">
             <span className="dashboard-runtime-icon"><Bot size={20} /></span>
             <div>
               <strong>Sessions</strong>
-              <small>{data.sessions.length} total · {data.projects.length} projects</small>
+              <small><NumberTicker value={data.sessions.length} /> total · <NumberTicker value={data.projects.length} /> projects</small>
             </div>
           </div>
         </NativeCard>

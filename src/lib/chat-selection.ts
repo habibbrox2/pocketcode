@@ -4,7 +4,11 @@ import { requestDeviceBackupSync } from "./device-backup";
 
 export type { ChatMode };
 
-/** Chat modes include "direct": plain conversation with no tools (agent maps it to no provider params). */
+/**
+ * Chat modes include "direct" (shown as "Assistant"): the default general
+ * AI chat — a plain conversation with no tools (agent maps it to no provider
+ * params). "fast"/"reasoning" are the opt-in coding-agent modes.
+ */
 export type ChatSelectionMode = ChatMode | "direct";
 
 export type ChatSelection = {
@@ -19,7 +23,7 @@ const STORAGE_KEY = "pocketcode:chat-selection";
 
 export const DEFAULT_CHAT_SELECTION: ChatSelection = {
   model: "",
-  mode: "fast",
+  mode: "direct",
 };
 
 export async function loadChatSelection(): Promise<ChatSelection> {
@@ -31,7 +35,9 @@ export async function loadChatSelection(): Promise<ChatSelection> {
     return {
       providerId: typeof parsed.providerId === "string" ? parsed.providerId : undefined,
       model: typeof parsed.model === "string" ? parsed.model : "",
-      mode: parsed.mode === "reasoning" || parsed.mode === "direct" ? parsed.mode : "fast",
+      // Keep an explicitly chosen mode; a missing/invalid one falls back to
+      // the default general-assistant ("direct") mode.
+      mode: parsed.mode === "fast" || parsed.mode === "reasoning" || parsed.mode === "direct" ? parsed.mode : DEFAULT_CHAT_SELECTION.mode,
       contextId: typeof parsed.contextId === "string" ? parsed.contextId : undefined,
       sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : undefined,
     };

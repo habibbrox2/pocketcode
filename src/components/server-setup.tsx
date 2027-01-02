@@ -6,6 +6,7 @@ import { Capacitor } from "@capacitor/core";
 import { Cloud, LoaderCircle, Server } from "lucide-react";
 import { getApiBase, getApiToken, isLoopbackApiBase, normalizeApiBase, setApiBase, setApiToken, testServerConnection } from "@/lib/api-client";
 import { writeServerToken, writeServerUrl } from "@/lib/client-preferences";
+import { Button } from "./ui/button";
 
 export function ServerSetup({
   title,
@@ -80,13 +81,13 @@ export function ServerSetup({
           aria-label="Pocket Code API token"
           disabled={busy}
         />
-        <button className="button button-primary" type="submit" disabled={busy}>
+        <Button type="submit" disabled={busy} className="full-button">
           {busy ? <LoaderCircle className="spin" size={16} /> : <Cloud size={16} />}
           {busy ? "Checking server…" : "Connect to server"}
-        </button>
+        </Button>
       </form>
       {error && <p className="server-setup-error" role="alert">{error}</p>}
-      {canCancel && <button className="button button-ghost" type="button" onClick={onCancel}>Cancel</button>}
+      {canCancel && <Button variant="outline" type="button" onClick={onCancel}>Cancel</Button>}
       <Link href="/">Return to overview</Link>
     </div>
   );

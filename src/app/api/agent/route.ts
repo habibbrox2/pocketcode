@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
     if (body.mode !== undefined && body.mode !== "fast" && body.mode !== "reasoning" && body.mode !== "direct") {
       throw new Error("Mode must be fast, reasoning, or direct.");
     }
-    const result = await startAgentRun(sessionId, prompt, attachments, body.mode === "reasoning" || body.mode === "direct" ? body.mode : "fast");
+    const result = await startAgentRun(sessionId, prompt, attachments, body.mode === "fast" || body.mode === "reasoning" ? body.mode : "direct");
     const workspace = await getBootstrap(sessionId);
     return NextResponse.json({ result, workspace });
   } catch (error) {

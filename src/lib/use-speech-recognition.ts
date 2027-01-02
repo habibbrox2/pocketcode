@@ -43,6 +43,8 @@ export function useSpeechRecognition() {
     continuous?: boolean;
     onTranscript: (text: string, final: boolean) => void;
     onError: (message: string) => void;
+    /** Fires when the recognition session ends (incl. auto-stop on silence). */
+    onEnd?: () => void;
   }) => {
     const scope = window as unknown as { SpeechRecognition?: RecognitionConstructor; webkitSpeechRecognition?: RecognitionConstructor };
     const Constructor = scope.SpeechRecognition || scope.webkitSpeechRecognition;
@@ -67,7 +69,7 @@ export function useSpeechRecognition() {
       setListening(false);
       options.onError(event.error === "not-allowed" ? "Microphone permission was denied. Enable it in system settings." : `Speech recognition stopped: ${event.error}`);
     };
-    instance.onend = () => setListening(false);
+    instance.onend = () => { setListening(false); options.onEnd?.(); };
     const begin = () => {
       try { instance.start(); setListening(true); }
       catch { options.onError("Could not start the microphone. Another recognition session may be active."); }

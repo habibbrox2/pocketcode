@@ -23,7 +23,13 @@ import {
 import { AnimatedBurst } from "@/components/animated-burst";
 import { AuroraText } from "./magicui/aurora-text";
 import { BorderBeam } from "./magicui/border-beam";
+import { MagicCard } from "./magicui/magic-card";
+import { Marquee } from "./magicui/marquee";
 import { ShimmerButton } from "./magicui/shimmer-button";
+import { SparklesText } from "./magicui/sparkles-text";
+import { Button } from "./ui/button";
+
+const providerNames = ["Anthropic", "OpenAI", "Google Gemini", "OpenRouter", "Groq", "Mistral", "DeepSeek", "xAI", "Together AI", "Fireworks AI", "Ollama", "LM Studio"];
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
@@ -112,14 +118,14 @@ export function Landing() {
               <h1 aria-label="Your code. Your provider. In your pocket.">
                 <span className="title-mask"><span>Your code.</span></span>
                 <span className="title-mask"><span>Your provider.</span></span>
-                <span className="title-mask accent-title"><span><AuroraText colors={["#ff7849", "#ffb020", "#ffd29d", "#ff5c39"]}>In your pocket.</AuroraText></span></span>
+                <span className="title-mask accent-title"><span><SparklesText sparklesCount={9} colors={{ first: "#ff9a5c", second: "#ffd29d" }}><AuroraText colors={["#ff7849", "#ffb020", "#ffd29d", "#ff5c39"]}>In your pocket.</AuroraText></SparklesText></span></span>
               </h1>
               <p className="hero-description entrance delay-3">
                 A serious Claude Code workspace for Android. Bring any Anthropic or OpenAI-compatible endpoint, inspect every tool call, and approve each change before it touches your project.
               </p>
               <div className="hero-actions entrance delay-4">
                 <ShimmerButton onClick={() => router.push("/workspace")} background="#ff7849" shimmerColor="#ffffff" borderRadius="6px" className="gap-2 px-7 py-3.5 text-[13px] font-bold text-[#17110e]">Open the harness <ArrowRight size={18} /></ShimmerButton>
-                <Link href="/workspace?setup=1" className="button button-ghost"><KeyRound size={17} /> Connect provider</Link>
+                <Button asChild variant="outline"><Link href="/workspace?setup=1"><KeyRound size={17} /> Connect provider</Link></Button>
               </div>
               <div className="hero-notes entrance delay-5">
                 <span><Check size={14} /> No subscription proxy</span>
@@ -176,10 +182,10 @@ export function Landing() {
             </div>
             <div className="system-board">
               <div className="system-core"><Braces size={30} /><strong>RESUMABLE<br />RUN STATE</strong><span>PostgreSQL</span></div>
-              <article className="converge-card scene-card-a" data-x="-370" data-y="-170" data-r="-8"><span>01</span><Search size={22} /><h3>Ground</h3><p>List, search, read ranges, and outline real project files.</p></article>
-              <article className="converge-card scene-card-b" data-x="380" data-y="-160" data-r="7"><span>02</span><Code2 size={22} /><h3>Reason</h3><p>Send grounded tool results back to your chosen model.</p></article>
-              <article className="converge-card scene-card-c" data-x="-390" data-y="190" data-r="6"><span>03</span><ShieldCheck size={22} /><h3>Approve</h3><p>Pause at mutation boundaries. Review exact diffs.</p></article>
-              <article className="converge-card scene-card-d" data-x="380" data-y="180" data-r="-6"><span>04</span><Fingerprint size={22} /><h3>Journal</h3><p>Keep calls, outputs, usage, errors, and decisions.</p></article>
+              <MagicCard className="converge-card scene-card-a" data-x={-370} data-y={-170} data-r={-8} gradientFrom="#ff7849" gradientTo="#ffb020" gradientColor="#ff7849" gradientOpacity={0.18} gradientSize={240}><span>01</span><Search size={22} /><h3>Ground</h3><p>List, search, read ranges, and outline real project files.</p></MagicCard>
+              <MagicCard className="converge-card scene-card-b" data-x={380} data-y={-160} data-r={7} gradientFrom="#ff7849" gradientTo="#ffb020" gradientColor="#ff7849" gradientOpacity={0.18} gradientSize={240}><span>02</span><Code2 size={22} /><h3>Reason</h3><p>Send grounded tool results back to your chosen model.</p></MagicCard>
+              <MagicCard className="converge-card scene-card-c" data-x={-390} data-y={190} data-r={6} gradientFrom="#ff7849" gradientTo="#ffb020" gradientColor="#ff7849" gradientOpacity={0.18} gradientSize={240}><span>03</span><ShieldCheck size={22} /><h3>Approve</h3><p>Pause at mutation boundaries. Review exact diffs.</p></MagicCard>
+              <MagicCard className="converge-card scene-card-d" data-x={380} data-y={180} data-r={-6} gradientFrom="#ff7849" gradientTo="#ffb020" gradientColor="#ff7849" gradientOpacity={0.18} gradientSize={240}><span>04</span><Fingerprint size={22} /><h3>Journal</h3><p>Keep calls, outputs, usage, errors, and decisions.</p></MagicCard>
             </div>
             <div className="scene-progress"><span /><small>INTENT → EVIDENCE → ACTION</small></div>
           </div>
@@ -196,6 +202,9 @@ export function Landing() {
             <article><span className="ledger-number">O</span><div><h3>OpenAI-compatible</h3><p>Function calling for OpenAI, OpenRouter, LM Studio, Ollama, vLLM, and compatible gateways.</p></div><code>/v1/chat/completions</code></article>
             <article><span className="ledger-number">↗</span><div><h3>Real connection test</h3><p>A minimal paid model request verifies the exact URL, credential, model, response, and latency.</p></div><span className="ledger-status"><i /> VERIFIABLE</span></article>
           </div>
+          <Marquee className="provider-marquee" pauseOnHover repeat={2} aria-label="Supported provider endpoints">
+            {providerNames.map((name) => <span key={name} className="provider-marquee-chip"><i />{name}</span>)}
+          </Marquee>
         </section>
 
         <section className="native-section">
@@ -233,7 +242,7 @@ export function Landing() {
           <span className="section-index">READY WHEN YOU ARE</span>
           <h2>Put the harness<br /><i>in your hand.</i></h2>
           <p>Connect a provider, open the seeded repository, and give the agent a grounded task.</p>
-          <Link href="/workspace?setup=1" className="button button-primary">Connect & start building <ArrowRight size={18} /></Link>
+          <Button asChild size="lg"><Link href="/workspace?setup=1">Connect & start building <ArrowRight size={18} /></Link></Button>
         </section>
       </main>
       <footer className="landing-footer"><span>POCKET HARNESS / 2026</span><span>UNOFFICIAL · PROVIDER-AGNOSTIC · HUMAN-CONTROLLED</span><Link href="/workspace">WORKSPACE <ArrowUpRight size={13} /></Link></footer>

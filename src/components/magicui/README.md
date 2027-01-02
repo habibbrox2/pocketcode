@@ -12,7 +12,12 @@ same approach as the vendored affectUI folder. Components import from
 `motion/react` (the `motion` npm package) and `@/lib/utils` (`cn`,
 in `src/lib/utils.ts`); the `animate-aurora`, `animate-shimmer-slide`
 and `animate-spin-around` keyframe utilities they reference are
-defined in the `@theme` block of `src/app/globals.css`.
+defined in the `@theme` block of `src/app/globals.css`. The 2026
+polish pass added `magic-card`, `shine-border`, `sparkles-text`, and
+`marquee` from the same commit, plus a shadcn/ui-style `Button`
+(`src/components/ui/button.tsx`, built on the npm packages
+`class-variance-authority` and `@radix-ui/react-slot` from
+shadcn-ui/ui's foundations).
 
 Installed components and where they are used:
 
@@ -24,6 +29,10 @@ Installed components and where they are used:
 | `number-ticker.tsx` | Animated counters in the Runs statistics |
 | `shimmer-button.tsx` | The empty-chat "Connect a model" call to action |
 | `grid-pattern.tsx` | Fading grid backdrop behind the empty-chat greeting |
+| `magic-card.tsx` | Cursor-tracking gradient border cards (landing converge cards, Runs stat cards); locally adapted to this app's CSS variables instead of shadcn tokens |
+| `shine-border.tsx` | Animated shine edge on the dashboard continue card, the More account card, and the first-project card |
+| `sparkles-text.tsx` | Twinkling sparkles around accent headline words (landing hero, empty-chat greeting); local edit drops the imposed `text-6xl` sizing |
+| `marquee.tsx` | Infinite provider-name strip on the landing page (`animate-shine`/`animate-marquee` utilities live in the `@theme` block) |
 
 Why Magic UI over other trending libraries found in research
 (React Bits ~50k stars, Aceternity, Cult UI, animate-ui): Magic UI is

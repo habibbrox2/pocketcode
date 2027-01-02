@@ -183,6 +183,7 @@ class LocalStore(context: Context) {
         put("inlineVisualizations", true)
         put("fileTools", true)
         put("codeSandbox", false)
+        put("pistonRuntime", false)
         put("networkEgress", false)
         put("toolAccess", "auto")
         put("providerRetry", true)
@@ -191,6 +192,7 @@ class LocalStore(context: Context) {
         put("speechRate", 1)
         put("voiceApproval", false)
         put("voiceLocked", false)
+        put("jarvisWakeWord", false)
         put("dictationLanguage", "auto")
         put("liveTranscript", true)
         put("locationMetadata", false)
@@ -213,7 +215,7 @@ class LocalStore(context: Context) {
         val merged = current.toMutableMap()
         listOf(
             "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "exaSearch", "imageTools", "pdfTools", "inlineVisualizations",
-            "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked",
+            "fileTools", "codeSandbox", "pistonRuntime", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked", "jarvisWakeWord",
             "liveTranscript", "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory",
             "dataTools", "searchApiTools", "voiceTools", "sqlTools",
         ).forEach { key ->

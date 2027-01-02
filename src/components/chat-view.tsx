@@ -32,6 +32,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Sparkles,
   Square,
   User,
   Video,
@@ -42,6 +43,8 @@ import type { AttachmentDTO, MessageDTO, ProjectDTO, ProviderDTO, SessionDTO, To
 import type { AppPreferences } from "@/lib/app-preferences";
 import type { MobileScreen } from "./screen-ui";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
+import { useJarvisAssistant } from "@/lib/use-jarvis-assistant";
+import type { JarvisNavTarget } from "@/lib/jarvis-assistant";
 import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
 import { assistantLabel } from "@/lib/assistant-label";
@@ -54,6 +57,7 @@ import { AuroraText } from "./magicui/aurora-text";
 import { BlurFade } from "./magicui/blur-fade";
 import { BorderBeam } from "./magicui/border-beam";
 import { GridPattern } from "./magicui/grid-pattern";
+import { SparklesText } from "./magicui/sparkles-text";
 import { formatThoughtDuration, mapToolCallStatus, toolCallArgSummary, toolCallSummary, toolRetryRunId } from "@/lib/chat-tool-display";
 import { VideoRecorder } from "./video-recorder";
 import type { ChatSelection } from "@/lib/chat-selection";
@@ -239,6 +243,7 @@ export function ChatView({
   preferences,
   notify,
   onOpenScreen,
+  onOpenTab,
   onPreference,
 }: {
   session: SessionDTO;
@@ -257,6 +262,8 @@ export function ChatView({
   preferences: AppPreferences;
   notify: (message: string, error?: boolean) => void;
   onOpenScreen: (screen: MobileScreen) => void;
+  /** Switch the main workspace tab (chat/files/runs/settings) — used by Jarvis navigation too. */
+  onOpenTab?: (tab: "chat" | "files" | "runs" | "settings") => void;
   onPreference: (values: Partial<AppPreferences>) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState("");
@@ -282,6 +289,7 @@ export function ChatView({
   const liveListeningRef = useRef(false);
   const liveSpeakingRef = useRef(false);
   const liveSpokenIdRef = useRef<string | null>(null);
+  const jarvisSpokenIdRef = useRef<string | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const textInput = useRef<HTMLInputElement>(null);
@@ -392,12 +400,26 @@ export function ChatView({
       setAttachments((current) => (current.length ? current : sentAttachments));
     };
     try {
-      const result = onSend(clean, sentAttachments, selection?.mode ?? "fast");
+      const result = onSend(clean, sentAttachments, selection?.mode ?? "direct");
       if (result && typeof (result as Promise<boolean>).then === "function") {
         void (result as Promise<boolean>).then((ok) => { if (ok === false) restore(); }).catch(restore);
       }
     } catch {
       restore();
+    }
+  };
+
+  /** Jarvis commands always go through the general-assistant (direct) mode. */
+  const jarvisCommand = async (prompt: string): Promise<boolean> => {
+    if (!provider) { notify("Connect a provider before using Jarvis.", true); return false; }
+    if (busy || pending.length) { notify("Jarvis is busy with the current run."); return false; }
+    recordPromptUsage(prompt);
+    try {
+      const result = onSend(prompt, [], "direct");
+      const ok = result && typeof (result as Promise<boolean>).then === "function" ? await result : undefined;
+      return ok !== false;
+    } catch {
+      return false;
     }
   };
 
@@ -481,9 +503,57 @@ export function ChatView({
     onSelectionChange?.({ providerId: provider.id, model: next });
   };
 
-  const mode = selection?.mode ?? "fast";
+  const mode = selection?.mode ?? "direct";
+
+  const jarvisPreset = { rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset];
+  /** Jarvis hands-free navigation ("open files", "open voice settings", "open runs", …). */
+  const jarvisNavigate = (target: JarvisNavTarget) => {
+    if (target === "chat" || target === "files" || target === "runs" || target === "settings") {
+      onOpenTab?.(target);
+      return;
+    }
+    if (target === "provider") {
+      onOpenProvider();
+      return;
+    }
+    if (target === "more") {
+      onOpenScreen("more");
+      return;
+    }
+    if (target === "dashboard") {
+      onOpenScreen("dashboard");
+      return;
+    }
+    if (target === "voice") onOpenScreen("voice");
+    else if (target === "projects") onOpenScreen("projects");
+    else if (target === "personalize") onOpenScreen("personalize");
+    else if (target === "memory") onOpenScreen("memory");
+    else if (target === "privacy") onOpenScreen("privacy");
+    else if (target === "capabilities") onOpenScreen("capabilities");
+  };
+
+  const jarvis = useJarvisAssistant({
+    language: preferences.dictationLanguage === "auto" ? preferences.voiceLanguage : preferences.dictationLanguage,
+    voiceLanguage: preferences.voiceLanguage,
+    pitch: jarvisPreset[0],
+    rate: jarvisPreset[1] * preferences.speechRate,
+    onCommand: jarvisCommand,
+    onNavigate: jarvisNavigate,
+    notify,
+  });
+
+  const toggleJarvis = () => {
+    if (jarvis.state !== "off") { jarvis.stop(); return; }
+    if (!provider) { notify("Connect a provider before using Jarvis.", true); return; }
+    if (speech.listening) speech.stop();
+    if (liveVoice) stopLiveVoice();
+    const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
+    jarvisSpokenIdRef.current = latest?.id ?? null;
+    jarvis.start();
+  };
 
   const dictate = () => {
+    if (jarvis.state !== "off") jarvis.stop();
     if (speech.listening) { speech.stop(); return; }
     dictationBase.current = draft;
     speech.start({
@@ -572,6 +642,7 @@ export function ChatView({
   }
 
   const startLiveVoice = () => {
+    if (jarvis.state !== "off") jarvis.stop();
     if (!provider) { notify("Configure an AI provider before starting a voice conversation.", true); return; }
     if (!speech.supported) { notify("Speech recognition is not available in this browser or Android WebView.", true); return; }
     if (!isDeviceSpeechAvailable()) { notify("Speech synthesis is unavailable on this device.", true); return; }
@@ -610,6 +681,17 @@ export function ChatView({
     beginLiveListening();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- loop is driven by ref/state guards, not closure identity
   }, [liveVoice, busy, pending.length, messages]);
+
+  // Jarvis: speak the reply to a Jarvis command once it lands, then resume wake listening.
+  useEffect(() => {
+    if (jarvis.state !== "thinking") return;
+    const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
+    if (latest && jarvisSpokenIdRef.current !== latest.id) {
+      jarvisSpokenIdRef.current = latest.id;
+      void jarvis.speakReply(latest.content);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- driven by thinking state + messages, mirroring live voice
+  }, [jarvis.state, messages]);
 
   useEffect(() => () => {
     liveVoiceRef.current = false;
@@ -663,12 +745,12 @@ export function ChatView({
         </div>
         <SegmentedControl
           className="chat-mode-segmented"
-          aria-label="Chat mode: Fast, Reasoning, or Direct"
+          aria-label="Chat mode: Assistant (general chat, no tools), Fast, or Reasoning"
           size="sm"
           variant="tray"
           disabled={busy}
           value={mode}
-          options={[{ value: "fast", label: "Fast" }, { value: "reasoning", label: "Reasoning" }, { value: "direct", label: "Direct" }]}
+          options={[{ value: "direct", label: "Assistant" }, { value: "fast", label: "Fast" }, { value: "reasoning", label: "Reasoning" }]}
           onChange={(value) => onSelectionChange?.({ mode: value })}
         />
         <div className="chat-control-wrap chat-control-context">
@@ -681,8 +763,8 @@ export function ChatView({
           <GridPattern className="empty-grid-pattern" width={34} height={34} strokeDasharray="3 3" />
           <div className="empty-orbit"><Bot size={28} /><span /><span /></div>
           <span className="eyebrow">GROUNDED FROM THE FIRST CALL</span>
-          <h2>What should we<br /><AuroraText colors={["#ff7849", "#ffb020", "#ffd29d", "#ff5c39"]}>work through?</AuroraText></h2>
-          <p>The agent can inspect and change <strong>{project.name}</strong>. Every edit pauses here for your review.</p>
+          <h2>What should we<br /><SparklesText sparklesCount={7} colors={{ first: "#ff9a5c", second: "#ffd29d" }}><AuroraText colors={["#ff7849", "#ffb020", "#ffd29d", "#ff5c39"]}>work through?</AuroraText></SparklesText></h2>
+          {mode === "direct" ? <p>Ask anything — explanations, writing, ideas, everyday help. This general assistant chat has no tools; switch to <strong>Fast</strong> or <strong>Reasoning</strong> to work on <strong>{project.name}</strong> files.</p> : <p>The agent can inspect and change <strong>{project.name}</strong>. Every edit pauses here for your review.</p>}
           {!provider ? (
             <button className="connect-empty" onClick={onOpenProvider} aria-label="Connect a model to begin">
               <KeyRound size={18} />
@@ -755,14 +837,15 @@ export function ChatView({
             <button onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${attachment.name}`}><X size={12} /></button><figcaption>{attachment.name}</figcaption></figure>)}{attachments.length > 1 && <button className="clear-attachments" onClick={() => setAttachments([])} aria-label="Clear all attachments">Clear all</button>}</div>}
           {speech.listening && <div className="dictation-status"><span className="dictation-pulse"><Mic2 size={14} /></span><span>Listening… speak naturally{preferences.liveTranscript ? "; interim words appear above" : ""}</span><button onClick={speech.stop}><Square size={12} /> Stop</button></div>}
           {liveVoice && <div className="dictation-status"><span className="dictation-pulse"><PhoneCall size={14} /></span><span>{speaking ? "Speaking the reply…" : busy ? "Thinking…" : "Live voice conversation — speak when ready"}</span><button onClick={stopLiveVoice}><PhoneOff size={12} /> End</button></div>}
+          {jarvis.state !== "off" && <div className={`dictation-status jarvis-status jarvis-${jarvis.state}`}><span className="jarvis-orb" /><span>{jarvis.state === "listening" ? jarvis.preview : jarvis.state === "awake" ? `Jarvis: ${jarvis.preview}` : jarvis.state === "thinking" ? "Jarvis is thinking…" : "Jarvis is speaking…"}</span><button onClick={toggleJarvis} aria-label="Stop Jarvis"><Square size={12} /> Stop</button></div>}
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />
           <textarea ref={promptInput} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
-          }} placeholder={provider ? `Give ${provider.name} a grounded coding task…` : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
-          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className={liveVoice ? "active listening" : ""} onClick={liveVoice ? stopLiveVoice : startLiveVoice} aria-label={liveVoice ? "Stop live voice conversation" : "Start live voice conversation"}>{liveVoice ? <PhoneOff size={16} /> : <PhoneCall size={16} />}</button></div><span className="composer-model-label" title={activeModel || "No model selected"}>{activeModel || "No model selected"}</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await parseApiResponse(await apiFetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) })); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
+          }} placeholder={provider ? mode === "direct" ? `Ask ${provider.name} anything…` : `Give ${provider.name} a grounded coding task…` : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
+          <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button>{preferences.jarvisWakeWord ? <button className={jarvis.state !== "off" ? "active listening jarvis-active" : ""} onClick={toggleJarvis} aria-label={jarvis.state !== "off" ? "Stop Jarvis" : "Start Jarvis wake-word assistant"} disabled={!provider}><Sparkles size={16} /></button> : null}<button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className={liveVoice ? "active listening" : ""} onClick={liveVoice ? stopLiveVoice : startLiveVoice} aria-label={liveVoice ? "Stop live voice conversation" : "Start live voice conversation"}>{liveVoice ? <PhoneOff size={16} /> : <PhoneCall size={16} />}</button></div><span className="composer-model-label" title={activeModel || "No model selected"}>{activeModel || "No model selected"}</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await parseApiResponse(await apiFetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) })); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
           <BorderBeam size={64} duration={7} colorFrom="#ff7849" colorTo="#ffb020" borderWidth={1.5} />
         </div>
-        <p className="composer-disclaimer">Mutations always require approval. Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
+        <p className="composer-disclaimer">{mode === "direct" ? "Assistant mode is plain conversation — no tools, no file changes." : "Mutations always require approval."} Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
       </div>}
       <VideoRecorder open={recorderOpen} onClose={() => setRecorderOpen(false)} notify={notify} />
     </div>

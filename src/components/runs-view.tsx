@@ -15,7 +15,9 @@ import {
 } from "lucide-react";
 import type { RunDTO, SessionDTO } from "@/lib/types";
 import { apiUrl } from "@/lib/api-client";
+import { MagicCard } from "./magicui/magic-card";
 import { NumberTicker } from "./magicui/number-ticker";
+import { Button } from "./ui/button";
 
 function duration(ms: number) {
   if (ms < 1000) return `${ms} ms`;
@@ -38,8 +40,13 @@ export function RunsView({ session }: { session: SessionDTO }) {
   const tools = (id: string) => (session.messages ?? []).filter((message) => message.runId === id && message.role === "tool");
   return (
     <div className="runs-view">
-      <header className="runs-header"><div><span className="eyebrow">PERSISTENT EXECUTION JOURNAL</span><h2>Run history</h2><p>Every model call and tool result is tied to this session.</p></div><a className="button button-ghost small" href={apiUrl(`/api/export?sessionId=${session.id}&format=json`)}><ArrowDownToLine size={15} /> Export JSON</a></header>
-      <div className="run-stats"><article><Activity size={17} /><span><strong><NumberTicker value={session.runs?.length ?? 0} /></strong><small>Total runs</small></span></article><article><Wrench size={17} /><span><strong><NumberTicker value={totals.steps} /></strong><small>Model steps</small></span></article><article><Coins size={17} /><span><strong><NumberTicker value={totals.input} /></strong><small>Input tokens</small></span></article><article><Coins size={17} /><span><strong><NumberTicker value={totals.output} /></strong><small>Output tokens</small></span></article></div>
+      <header className="runs-header"><div><span className="eyebrow">PERSISTENT EXECUTION JOURNAL</span><h2>Run history</h2><p>Every model call and tool result is tied to this session.</p></div><Button asChild variant="outline" size="sm"><a href={apiUrl(`/api/export?sessionId=${session.id}&format=json`)}><ArrowDownToLine size={15} /> Export JSON</a></Button></header>
+      <div className="run-stats">
+        <MagicCard gradientFrom="#ff7849" gradientTo="#ffb020" gradientColor="#ff7849" gradientOpacity={0.16}><div className="run-stat-inner"><Activity size={17} /><span><strong><NumberTicker value={session.runs?.length ?? 0} /></strong><small>Total runs</small></span></div></MagicCard>
+        <MagicCard gradientFrom="#ff7849" gradientTo="#ffb020" gradientColor="#ff7849" gradientOpacity={0.16}><div className="run-stat-inner"><Wrench size={17} /><span><strong><NumberTicker value={totals.steps} /></strong><small>Model steps</small></span></div></MagicCard>
+        <MagicCard gradientFrom="#ff7849" gradientTo="#ffb020" gradientColor="#ff7849" gradientOpacity={0.16}><div className="run-stat-inner"><Coins size={17} /><span><strong><NumberTicker value={totals.input} /></strong><small>Input tokens</small></span></div></MagicCard>
+        <MagicCard gradientFrom="#ff7849" gradientTo="#ffb020" gradientColor="#ff7849" gradientOpacity={0.16}><div className="run-stat-inner"><Coins size={17} /><span><strong><NumberTicker value={totals.output} /></strong><small>Output tokens</small></span></div></MagicCard>
+      </div>
       <div className="run-filter">{["all", "completed", "awaiting_approval", "failed"].map((value) => <button key={value} className={filter === value ? "active" : ""} onClick={() => setFilter(value)}>{value.replaceAll("_", " ")}<span>{value === "all" ? session.runs?.length ?? 0 : session.runs?.filter((run) => run.status === value).length ?? 0}</span></button>)}</div>
       <div className="run-list">{runs.map((run) => <RunRow key={run.id} run={run} expanded={expanded === run.id} onToggle={() => setExpanded(expanded === run.id ? null : run.id)} tools={tools(run.id)} />)}{!runs.length && <div className="empty-runs"><Activity size={28} /><h3>{session.runs?.length ? "No runs in this filter" : "No runs yet"}</h3><p>{session.runs?.length ? "Choose another status to inspect the session journal." : "Send a grounded task from Chat. Provider usage and tool evidence will appear here."}</p></div>}</div>
     </div>

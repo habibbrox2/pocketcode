@@ -28,6 +28,7 @@ export type AppPreferences = {
   inlineVisualizations: boolean;
   fileTools: boolean;
   codeSandbox: boolean;
+  pistonRuntime: boolean;
   networkEgress: boolean;
   toolAccess: "auto" | "on_demand" | "always";
   providerRetry: boolean;
@@ -36,6 +37,7 @@ export type AppPreferences = {
   speechRate: number;
   voiceApproval: boolean;
   voiceLocked: boolean;
+  jarvisWakeWord: boolean;
   dictationLanguage: string;
   liveTranscript: boolean;
   locationMetadata: boolean;
@@ -76,6 +78,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   inlineVisualizations: true,
   fileTools: true,
   codeSandbox: false,
+  pistonRuntime: false,
   networkEgress: false,
   toolAccess: "auto",
   providerRetry: true,
@@ -84,6 +87,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   speechRate: 1,
   voiceApproval: false,
   voiceLocked: false,
+  jarvisWakeWord: false,
   dictationLanguage: "auto",
   liveTranscript: true,
   locationMetadata: false,
@@ -98,7 +102,7 @@ export function sanitizePreferences(input: Record<string, unknown>, current: App
   const next = { ...current };
   const booleanKeys = [
     "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "exaSearch", "imageTools", "pdfTools", "inlineVisualizations",
-    "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked", "liveTranscript",
+    "fileTools", "codeSandbox", "pistonRuntime", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked", "jarvisWakeWord", "liveTranscript",
     "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory", "dataTools", "searchApiTools", "voiceTools", "sqlTools",
   ] as const;
   for (const key of booleanKeys) if (typeof input[key] === "boolean") next[key] = input[key];

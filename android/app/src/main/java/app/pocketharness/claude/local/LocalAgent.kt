@@ -25,6 +25,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+/** System prompt for the default general AI assistant ("direct") chat mode. */
+val DEFAULT_LOCAL_GENERAL_ASSISTANT_SYSTEM_PROMPT = """You are a helpful general AI assistant in a plain conversation. Help with questions, explanations, writing, brainstorming, planning, translation, summaries, and everyday tasks.
+Rules:
+- Answer directly and clearly in a friendly tone. Keep answers concise on a phone unless the user asks for detail, and use markdown only when it helps readability.
+- Ask one brief clarifying question only when the request is genuinely ambiguous; otherwise make a sensible assumption and say so.
+- You have no tools in this mode: you cannot inspect files, browse the web, run code, or remember earlier conversations beyond what is in this chat. Never claim to have done any of those things.
+- If you do not know something, say so plainly instead of guessing. Current events, prices, and other fast-changing facts need a caveat that you may be out of date.
+- Help with code questions too, but treat them as conversation: show snippets the user can copy rather than pretending to edit their project unless they switch to an agent mode."""
+
 val DEFAULT_LOCAL_SYSTEM_PROMPT = """You are Claude Code operating inside a local Android coding harness. Work directly on the user's virtual project with the supplied tools.
 Rules:
 - Inspect before editing. Use list_files, read_file, search_files, and symbol_outline to ground every change.
@@ -854,7 +863,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         return stopped
     }
 
-    suspend fun startRun(sessionId: String, prompt: String, attachments: JsonArray? = null, mode: String = "fast"): JsonObject {
+    suspend fun startRun(sessionId: String, prompt: String, attachments: JsonArray? = null, mode: String = "direct"): JsonObject {
         BackupRuntime.assertNotMaintaining()
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) throw IllegalArgumentException("Enter a task before starting a run.")
@@ -928,7 +937,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             put("state", buildJsonObject {
                 put("messages", conversation)
                 put("pendingResults", buildJsonArray { })
-                put("mode", when (mode) { "reasoning" -> "reasoning"; "direct" -> "direct"; else -> "fast" })
+                put("mode", when (mode) { "fast" -> "fast"; "reasoning" -> "reasoning"; else -> "direct" })
             })
             put("startedAt", startedAt)
             put("completedAt", JsonNull)
@@ -962,7 +971,8 @@ class LocalAgentEngine(private val store: LocalStore) {
         val connection = store.connection(provider)
         val preferences = store.preferences()
         val state = stateOf(run)
-        val mode = state["mode"]?.let { (it as? JsonPrimitive)?.contentOrNull } ?: "fast"
+        val rawMode = state["mode"]?.let { (it as? JsonPrimitive)?.contentOrNull }
+        val mode = when (rawMode) { "fast" -> "fast"; "reasoning" -> "reasoning"; "direct" -> "direct"; else -> "direct" }
         val directChat = mode == "direct"
         val fileTools = if (preferences.bool("fileTools", true)) BASE_TOOLS else BASE_TOOLS.filter { it.name !in MUTATING_TOOLS }
         val connectorRefs = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("connectorDiscovery", true)) {
@@ -1017,6 +1027,16 @@ class LocalAgentEngine(private val store: LocalStore) {
         var outputTokens = run.int("outputTokens")
         val maxSteps = session.int("maxSteps", 8)
         val startedAtMs = System.currentTimeMillis()
+        // Sessions created before Assistant became the default store the coding
+        // harness prompt; in direct mode use the general-assistant prompt
+        // instead, unless the user customized the session instructions.
+        val storedSystemPrompt = session.str("systemPrompt")
+        val customSystemPrompt = storedSystemPrompt.takeIf { it.isNotBlank() && it != DEFAULT_LOCAL_SYSTEM_PROMPT } ?: ""
+        val baseSystemPrompt = if (directChat) {
+            customSystemPrompt.ifBlank { DEFAULT_LOCAL_GENERAL_ASSISTANT_SYSTEM_PROMPT }
+        } else {
+            storedSystemPrompt.ifBlank { DEFAULT_LOCAL_SYSTEM_PROMPT }
+        }
 
         suspend fun stopIfCancelled(): JsonObject? {
             if (!cancellationRequested(runId)) return null
@@ -1034,8 +1054,8 @@ class LocalAgentEngine(private val store: LocalStore) {
             val reply = try {
                 LocalProviderClient.callProvider(
                     connection = connection,
-                    system = session.str("systemPrompt").ifBlank { DEFAULT_LOCAL_SYSTEM_PROMPT } +
-                        if (directChat) "\n\nDirect chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web." else "",
+                    system = baseSystemPrompt +
+                        if (directChat) "\n\nAssistant chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web." else "",
                     messages = (state["messages"] as? JsonArray) ?: buildJsonArray { },
                     tools = tools,
                     maxTokens = if (mode == "reasoning") {
