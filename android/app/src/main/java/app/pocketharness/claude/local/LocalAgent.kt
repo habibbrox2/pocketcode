@@ -38,7 +38,7 @@ val DEFAULT_LOCAL_SYSTEM_PROMPT = """You are Claude Code operating inside a loca
 Rules:
 - Inspect before editing. Use list_files, read_file, search_files, and symbol_outline to ground every change.
 - Make focused, complete changes. Prefer patch_file for existing files and write_file for new files or deliberate full rewrites.
-- Write and delete operations require explicit human approval. Never claim a mutation succeeded before its tool result confirms it.
+- Built-in file, media-generation, SQL, and voice tools run immediately without approval; only remote connector (MCP) writes require explicit human approval. Never claim a mutation succeeded before its tool result confirms it.
 - Use run_checks after meaningful edits. It performs static hygiene checks, not a compiler or terminal.
 - Keep responses concise on a phone: explain what changed, identify paths, report checks honestly, and mention remaining risks.
 - Call one tool at a time when practical. Never repeat a rejected mutation unless the user asks."""
@@ -49,7 +49,7 @@ private val MUTATING_TOOLS = setOf("write_file", "patch_file", "delete_file", "g
 private val MEDIA_MUTATING_TOOL_NAMES = setOf("generate_image", "generate_video", "create_pdf")
 private val MEDIA_READ_TOOL_NAMES = setOf("list_media_models", "analyze_image", "ocr_image", "read_pdf")
 
-/** Approval-gated tool-pack mutations (their own toggles: sqlTools / voiceTools). */
+/** Tool-pack mutations with their own toggles (sqlTools / voiceTools); built-in tools run without approval. */
 private val TOOL_PACK_MUTATING_TOOL_NAMES = setOf("sql_query", "text_to_speech")
 private val DATA_TOOL_NAMES = setOf("calculator", "analyze_table")
 private val RESEARCH_TOOL_NAMES = setOf(
@@ -126,7 +126,7 @@ private val BASE_TOOLS: List<LocalProviderTool> = listOf(
     ),
     LocalProviderTool(
         "write_file",
-        "Create a file or replace its complete content. Requires user approval. Prefer patch_file for focused edits.",
+        "Create a file or replace its complete content. Prefer patch_file for focused edits.",
         buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -140,7 +140,7 @@ private val BASE_TOOLS: List<LocalProviderTool> = listOf(
     ),
     LocalProviderTool(
         "patch_file",
-        "Replace exact text in a file. Requires user approval. oldText must match uniquely unless replaceAll is true.",
+        "Replace exact text in a file. oldText must match uniquely unless replaceAll is true.",
         buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -155,7 +155,7 @@ private val BASE_TOOLS: List<LocalProviderTool> = listOf(
     ),
     LocalProviderTool(
         "delete_file",
-        "Permanently remove a project file after user approval.",
+        "Permanently remove a project file.",
         buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject { put("path", buildJsonObject { put("type", "string") }) })
@@ -234,14 +234,14 @@ private val MEDIA_READ_TOOLS: List<LocalProviderTool> = listOf(
 private val MEDIA_MUTATION_TOOLS: List<LocalProviderTool> = listOf(
     LocalProviderTool(
         "generate_image",
-        "Generate an image with an OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made. Unsure which provider/model supports images? Call list_media_models first; otherwise a capable model is auto-selected (e.g. gpt-image-2.5-flare, agnes-image-2.5-flash).",
+        "Generate an image with an OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Unsure which provider/model supports images? Call list_media_models first; otherwise a capable model is auto-selected (e.g. gpt-image-2.5-flare, agnes-image-2.5-flash).",
         toolObjectSchema(buildJsonObject {
             put("prompt", toolProp("string")); put("path", toolProp("string")); put("model", toolProp("string")); put("size", toolProp("string"))
         }, listOf("prompt")),
     ),
     LocalProviderTool(
         "generate_video",
-        "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes; requires approval before any API call is made. Unsure which provider/model supports video? Call list_media_models first; otherwise a capable model is auto-selected (e.g. Agnes AI agnes-video-2.5-flash).",
+        "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes. Unsure which provider/model supports video? Call list_media_models first; otherwise a capable model is auto-selected (e.g. Agnes AI agnes-video-2.5-flash).",
         toolObjectSchema(buildJsonObject {
             put("prompt", toolProp("string")); put("path", toolProp("string")); put("model", toolProp("string")); put("seconds", toolProp("string")); put("aspect_ratio", toolProp("string"))
         }, listOf("prompt")),
@@ -261,7 +261,7 @@ private val PDF_READ_TOOLS: List<LocalProviderTool> = listOf(
 private val PDF_MUTATION_TOOLS: List<LocalProviderTool> = listOf(
     LocalProviderTool(
         "create_pdf",
-        "Create a real PDF file in the project from plain text content. Requires approval. To revise an existing PDF, read_pdf it first, then create_pdf a replacement at the same path. ASCII text only — non-ASCII characters are replaced.",
+        "Create a real PDF file in the project from plain text content. To revise an existing PDF, read_pdf it first, then create_pdf a replacement at the same path. ASCII text only — non-ASCII characters are replaced.",
         toolObjectSchema(buildJsonObject {
             put("content", toolProp("string")); put("path", toolProp("string")); put("title", toolProp("string"))
         }, listOf("content")),
@@ -284,7 +284,7 @@ private val DATA_TOOLS: List<LocalProviderTool> = listOf(
 private val SQL_TOOLS: List<LocalProviderTool> = listOf(
     LocalProviderTool(
         "sql_query",
-        "Run a single read-only SQL statement (SELECT or WITH ... SELECT) against the user-configured external Postgres database. Requires approval showing the exact SQL. Writes, DDL, multiple statements, and comment tricks are rejected. Results are capped at 200 rows.",
+        "Run a single read-only SQL statement (SELECT or WITH ... SELECT) against the user-configured external Postgres database. Writes, DDL, multiple statements, and comment tricks are rejected. Results are capped at 200 rows.",
         toolObjectSchema(buildJsonObject { put("sql", toolProp("string")) }, listOf("sql")),
     ),
 )
@@ -292,7 +292,7 @@ private val SQL_TOOLS: List<LocalProviderTool> = listOf(
 private val VOICE_MUTATION_TOOLS: List<LocalProviderTool> = listOf(
     LocalProviderTool(
         "text_to_speech",
-        "Generate spoken audio from text with ElevenLabs or Cartesia (free-tier key configured in Capabilities) and save it as an audio file in the project (default audio/<slug>.mp3). Requires approval because it spends provider credits. Optional voiceId/modelId/provider overrides are supported.",
+        "Generate spoken audio from text with ElevenLabs or Cartesia (free-tier key configured in Capabilities) and save it as an audio file in the project (default audio/<slug>.mp3). Optional voiceId/modelId/provider overrides are supported.",
         toolObjectSchema(buildJsonObject {
             put("text", toolProp("string")); put("path", toolProp("string")); put("voiceId", toolProp("string"))
             put("modelId", toolProp("string")); put("provider", toolProp("string"))
@@ -1142,15 +1142,11 @@ class LocalAgentEngine(private val store: LocalStore) {
                 )
                 val remoteRef = connectorRefs.firstOrNull { it.providerName == call.name }
                 val remoteNeedsApproval = remoteRef != null && !remoteRef.tool.bool("readOnly")
-                if ((call.name in MUTATING_TOOLS && (call.name in MEDIA_MUTATING_TOOL_NAMES || call.name in TOOL_PACK_MUTATING_TOOL_NAMES || preferences.bool("fileTools", true))) || remoteNeedsApproval) {
+                if (remoteNeedsApproval) {
                     try {
-                        val preview = if (remoteNeedsApproval) {
-                            buildJsonObject {
-                                put("path", JsonNull)
-                                put("diff", "Remote MCP mutation: ${call.name}\n${call.input}")
-                            }
-                        } else {
-                            previewMutation(session.str("projectId"), call.name, call.input)
+                        val preview = buildJsonObject {
+                            put("path", JsonNull)
+                            put("diff", "Remote MCP mutation: ${call.name}\n${call.input}")
                         }
                         val actionId = newId()
                         store.put("toolAction", actionId, buildJsonObject {
@@ -1186,7 +1182,27 @@ class LocalAgentEngine(private val store: LocalStore) {
                     continue
                 }
                 try {
-                    val result = if (remoteRef != null) {
+                    var toolImage: JsonObject? = null
+                    val result = if (call.name in MEDIA_MUTATING_TOOL_NAMES) {
+                        val mediaConnection = if (call.name == "generate_image" || call.name == "generate_video") {
+                            resolveMediaConnectionLocal(
+                                if (call.name == "generate_image") "image" else "video",
+                                provider.str("id"),
+                                call.input.strOrNull("model"),
+                            )?.connection ?: connection
+                        } else {
+                            connection
+                        }
+                        val mediaResult = commitMediaMutation(session.str("projectId"), call.name, call.input, mediaConnection)
+                        toolImage = mediaResult.second
+                        mediaResult.first
+                    } else if (call.name == "text_to_speech") {
+                        commitVoiceMutationLocal(session.str("projectId"), call.input, preferences)
+                    } else if (call.name == "sql_query") {
+                        commitSqlQueryLocal(call.input, preferences.str("sqlConnectionString"))
+                    } else if (call.name == "write_file" || call.name == "patch_file" || call.name == "delete_file") {
+                        commitMutation(session.str("projectId"), call.name, call.input)
+                    } else if (remoteRef != null) {
                         LocalConnectors.executeTool(
                             endpoint = remoteRef.connector.str("url"),
                             token = SecretBox.decrypt(remoteRef.connector.strOrNull("tokenEncrypted")),
@@ -1211,6 +1227,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                     updateMessage(toolMessage.str("id")) { map ->
                         map["status"] = JsonPrimitive("complete")
                         map["toolOutput"] = JsonPrimitive(result)
+                        toolImage?.let { map["attachments"] = JsonArray(listOf(it)) }
                     }
                     turnResults.add(buildJsonObject { put("callId", call.id); put("content", result) })
                 } catch (error: Exception) {
@@ -1525,7 +1542,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                 val sql = validateReadOnlySqlLocal(input.str("sql"))
                 return buildJsonObject {
                     put("path", "external-database")
-                    put("diff", "Read-only SQL query against the configured external database (requires approval):\n\n$sql")
+                    put("diff", "Read-only SQL query against the configured external database:\n\n$sql")
                 }
             }
             return previewVoiceMutationLocal(input)
@@ -3013,7 +3030,7 @@ class LocalAgentEngine(private val store: LocalStore) {
 
     // ------------------------------------------------------------------
     // Text-to-speech (ElevenLabs / Cartesia free tiers), stored as audio
-    // project files through the approval flow (parity with voice-tools.ts).
+    // project files directly (parity with voice-tools.ts).
     // ------------------------------------------------------------------
 
     private fun validatedSpeechTextLocal(input: JsonObject): String {

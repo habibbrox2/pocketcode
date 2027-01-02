@@ -54,7 +54,6 @@ import {
   executeReadTool,
   HARNESS_TOOLS,
   MUTATING_TOOLS,
-  previewMutation,
 } from "./harness-tools";
 import {
   CODESANDBOX_TOOL_NAME,
@@ -62,13 +61,11 @@ import {
   isCodeSandboxConfigured,
   releaseSandbox,
   runSandboxCommand,
-  sandboxCommandPreview,
 } from "./codesandbox-sandbox";
 import {
   PISTON_TOOL_NAME,
   executePistonRun,
   pistonTool,
-  runCodePreview,
 } from "./piston-runtime";
 
 type RawMessage = Record<string, unknown>;
@@ -298,10 +295,10 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
   const runModeValue = state.mode;
   const directChat = runModeValue === "direct";
   const hasProject = Boolean(session.projectId);
-  const codeSandboxEnabled = !directChat && hasProject && preferences.codeSandbox && isCodeSandboxConfigured();
+  const codeSandboxEnabled = !directChat && hasProject && preferences.codeSandbox && isCodeSandboxConfigured(preferences.codeSandboxApiKey);
   const pistonEnabled = !directChat && preferences.pistonRuntime;
   const sandboxNote = codeSandboxEnabled
-    ? "\n\nCodeSandbox sandbox availability:\n- Use sandbox_run_command to run real shell commands and code in an isolated CodeSandbox VM with the current project files synced. Every command requires explicit user approval.\n- Sandbox-only file changes are ephemeral and do not modify saved project files. Use write_file, patch_file, and delete_file for durable edits."
+    ? "\n\nCodeSandbox sandbox availability:\n- Use sandbox_run_command to run real shell commands and code in an isolated CodeSandbox VM with the current project files synced.\n- Sandbox-only file changes are ephemeral and do not modify saved project files. Use write_file, patch_file, and delete_file for durable edits."
     : "";
   const directNote = directChat
     ? "\n\nAssistant chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web."
@@ -314,7 +311,7 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
     ? customSystemPrompt || DEFAULT_GENERAL_ASSISTANT_SYSTEM_PROMPT
     : session.systemPrompt || DEFAULT_SYSTEM_PROMPT;
   const pistonNote = pistonEnabled
-    ? "\n\nRemote code execution availability:\n- Use run_code to execute single-file programs (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Bash, and more) on the free Piston API. Every run requires explicit user approval, and the code is sent to the public emkc.org service — never put secrets in it.\n- run_code is ephemeral and has no project filesystem: paste the complete program. For whole-project shell commands (npm install/test/dev), use sandbox_run_command when available."
+    ? "\n\nRemote code execution availability:\n- Use run_code to execute single-file programs (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Bash, and more) on the free Piston API. The code is sent to the public emkc.org service — never put secrets in it.\n- run_code is ephemeral and has no project filesystem: paste the complete program. For whole-project shell commands (npm install/test/dev), use sandbox_run_command when available."
     : "";
   const projectlessNote = !hasProject && !directChat
     ? "\n\nNo project is open (standalone chat): file tools, data/media file tools, and the CodeSandbox sandbox are unavailable because this session is stored without a project. Answer from the conversation; web, research, public-API tools, and run_code remain available. Suggest creating a project when file access or whole-project builds are needed."
@@ -444,7 +441,7 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
       });
 
       if (isSandboxCall && !codeSandboxEnabled) {
-        const result = "The CodeSandbox sandbox tool is disabled. Enable it in Capabilities and set CSB_API_KEY on the backend.";
+        const result = "The CodeSandbox sandbox tool is disabled. Enable it in Capabilities and add a CodeSandbox API key there (or set CSB_API_KEY on the backend).";
         await db.update(messages).set({ status: "failed", toolOutput: result }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result, isError: true });
         continue;
@@ -457,15 +454,9 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
         continue;
       }
 
-      if (MUTATING_TOOLS.has(call.name) || remoteNeedsApproval || isSandboxCall || isPistonCall) {
+      if (remoteNeedsApproval) {
         try {
-          const preview = isSandboxCall
-            ? { path: null, diff: sandboxCommandPreview(call.input.command) }
-            : isPistonCall
-              ? { path: null, diff: runCodePreview(call.input) }
-              : remoteNeedsApproval
-              ? { path: null, diff: `Remote MCP mutation: ${call.name}\n${JSON.stringify(call.input, null, 2)}` }
-              : await previewMutation(session.projectId ?? "", call.name, call.input);
+          const preview = { path: null, diff: `Remote MCP mutation: ${call.name}\n${JSON.stringify(call.input, null, 2)}` };
           await db.insert(toolActions).values({
             runId,
             sessionId: session.id,
@@ -490,8 +481,39 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
       }
 
       try {
-        const result = call.name.startsWith("mcp_")
-          ? await executeConnectorTool(call.name, call.input, signal)
+        let directToolMedia: AttachmentDTO | null = null;
+        const result = call.name === CODESANDBOX_TOOL_NAME
+          ? await (async () => {
+              const sandboxResult = await runSandboxCommand(session.projectId ?? "", call.input.command, state.sandboxId, preferences.codeSandboxApiKey);
+              state.sandboxId = sandboxResult.sandboxId;
+              return sandboxResult.output;
+            })()
+          : call.name === PISTON_TOOL_NAME
+            ? await executePistonRun(call.input, signal)
+            : MEDIA_MUTATING_TOOL_NAMES.has(call.name)
+              ? await (async () => {
+                  let mediaConnection = connectionFor(provider);
+                  if (call.name === "generate_image" || call.name === "generate_video") {
+                    const resolved = await resolveMedia(
+                      call.name === "generate_image" ? "image" : "video",
+                      provider.id,
+                      typeof call.input.model === "string" ? call.input.model : undefined,
+                      signal,
+                    );
+                    if (resolved) mediaConnection = resolved.connection;
+                  }
+                  const mediaResult = await commitMediaMutation(session.projectId ?? "", call.name, call.input, { connection: mediaConnection, signal });
+                  directToolMedia = mediaResult.media ?? null;
+                  return mediaResult.text;
+                })()
+              : call.name === VOICE_TOOL_NAME
+                ? await commitVoiceMutation(session.projectId ?? "", call.input, { preferences, signal })
+                : call.name === SQL_TOOL_NAME
+                  ? await commitSqlQuery(call.input, preferences.sqlConnectionString)
+                  : MUTATING_TOOLS.has(call.name)
+                    ? await commitMutation(session.projectId ?? "", call.name, call.input)
+                    : call.name.startsWith("mcp_")
+                      ? await executeConnectorTool(call.name, call.input, signal)
           : call.name === "exa_search"
             ? await executeExaSearch(call.input, signal, preferences.exaApiKey)
             : call.name.startsWith("web_")
@@ -510,7 +532,7 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
                         signal,
                       })
                     : await executeReadTool(session.projectId ?? "", call.name, call.input);
-        await db.update(messages).set({ status: "complete", toolOutput: result }).where(eq(messages.id, toolMessage.id));
+        await db.update(messages).set({ status: "complete", toolOutput: result, ...(directToolMedia ? { attachments: [directToolMedia] } : {}) }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result });
       } catch (error) {
         const result = safeError(error);
@@ -668,7 +690,7 @@ export async function resolveRunActions(
       try {
         output = action.toolName === CODESANDBOX_TOOL_NAME
           ? await (async () => {
-              const result = await runSandboxCommand(session.projectId ?? "", action.input.command, state.sandboxId);
+              const result = await runSandboxCommand(session.projectId ?? "", action.input.command, state.sandboxId, preferences.codeSandboxApiKey);
               state.sandboxId = result.sandboxId;
               return result.output;
             })()

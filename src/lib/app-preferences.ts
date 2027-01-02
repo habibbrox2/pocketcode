@@ -28,6 +28,7 @@ export type AppPreferences = {
   inlineVisualizations: boolean;
   fileTools: boolean;
   codeSandbox: boolean;
+  codeSandboxApiKey: string;
   pistonRuntime: boolean;
   networkEgress: boolean;
   toolAccess: "auto" | "on_demand" | "always";
@@ -78,6 +79,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   inlineVisualizations: true,
   fileTools: true,
   codeSandbox: false,
+  codeSandboxApiKey: "",
   pistonRuntime: false,
   networkEgress: false,
   toolAccess: "auto",
@@ -108,7 +110,7 @@ export function sanitizePreferences(input: Record<string, unknown>, current: App
   for (const key of booleanKeys) if (typeof input[key] === "boolean") next[key] = input[key];
   const apiKeyFields = [
     "exaApiKey", "braveApiKey", "tavilyApiKey", "serperApiKey", "firecrawlApiKey", "serpapiApiKey",
-    "openWeatherApiKey", "giphyApiKey", "unsplashApiKey", "elevenLabsApiKey", "cartesiaApiKey",
+    "openWeatherApiKey", "giphyApiKey", "unsplashApiKey", "elevenLabsApiKey", "cartesiaApiKey", "codeSandboxApiKey",
   ] as const;
   for (const key of apiKeyFields) {
     const raw = input[key];

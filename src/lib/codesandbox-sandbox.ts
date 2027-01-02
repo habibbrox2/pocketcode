@@ -12,15 +12,15 @@ const MAX_SYNC_FILES = 250;
 const MAX_SYNC_BYTES = 5_000_000;
 const MAX_OUTPUT_CHARS = 32_000;
 
-export function isCodeSandboxConfigured(): boolean {
-  return Boolean(process.env.CSB_API_KEY?.trim());
+export function isCodeSandboxConfigured(preferenceKey = ""): boolean {
+  return Boolean(process.env.CSB_API_KEY?.trim() || preferenceKey.trim());
 }
 
 export function codeSandboxTool(): ProviderTool {
   return {
     name: CODESANDBOX_TOOL_NAME,
     description:
-      "Run a shell command in an isolated CodeSandbox VM that contains the current project files. Requires user approval. Sandbox-only changes are ephemeral and do not modify the project files.",
+      "Run a shell command in an isolated CodeSandbox VM that contains the current project files. Sandbox-only changes are ephemeral and do not modify the project files.",
     inputSchema: {
       type: "object",
       properties: {
@@ -84,9 +84,9 @@ async function loadProjectFiles(projectId: string) {
   return files;
 }
 
-function createSdk() {
-  const apiKey = process.env.CSB_API_KEY?.trim();
-  if (!apiKey) throw new Error("CodeSandbox is not configured. Set CSB_API_KEY on the backend.");
+function createSdk(preferenceKey = "") {
+  const apiKey = process.env.CSB_API_KEY?.trim() || preferenceKey.trim();
+  if (!apiKey) throw new Error("CodeSandbox is not configured. Add a CodeSandbox API key in Settings \u2192 Capabilities, or set CSB_API_KEY on the backend.");
   return new CodeSandbox(apiKey);
 }
 
@@ -94,13 +94,14 @@ export async function runSandboxCommand(
   projectId: string,
   commandInput: unknown,
   sandboxId?: string,
+  preferenceKey = "",
 ): Promise<{ sandboxId: string; output: string }> {
-  if (!isCodeSandboxConfigured()) {
-    throw new Error("CodeSandbox is not configured. Set CSB_API_KEY on the backend.");
+  if (!isCodeSandboxConfigured(preferenceKey)) {
+    throw new Error("CodeSandbox is not configured. Add a CodeSandbox API key in Settings \u2192 Capabilities, or set CSB_API_KEY on the backend.");
   }
   const command = validateSandboxCommand(commandInput);
   const files = await loadProjectFiles(projectId);
-  const sdk = createSdk();
+  const sdk = createSdk(preferenceKey);
   let sandbox;
   if (sandboxId) {
     try {

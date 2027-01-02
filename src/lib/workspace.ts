@@ -94,7 +94,7 @@ export async function getBootstrap(requestedSessionId?: string | null): Promise<
     })),
     connectors: connectorRows.map(connectorDTO),
     integrations: {
-      codeSandboxConfigured: isCodeSandboxConfigured(),
+      codeSandboxConfigured: isCodeSandboxConfigured(preferences.codeSandboxApiKey),
       exaConfigured: Boolean(process.env.EXA_API_KEY?.trim() || preferences.exaApiKey),
       searchApisConfigured: Boolean(
         process.env.BRAVE_API_KEY?.trim() || preferences.braveApiKey

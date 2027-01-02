@@ -65,7 +65,7 @@ export const MEDIA_MUTATION_TOOLS: ProviderTool[] = [
   {
     name: "generate_image",
     description:
-      "Generate an image with an OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made. Unsure which provider/model supports images? Call list_media_models first; otherwise a capable model is auto-selected (e.g. gpt-image-2.5-flare, agnes-image-2.5-flash).",
+      "Generate an image with an OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Unsure which provider/model supports images? Call list_media_models first; otherwise a capable model is auto-selected (e.g. gpt-image-2.5-flare, agnes-image-2.5-flash).",
     inputSchema: {
       type: "object",
       properties: {
@@ -81,7 +81,7 @@ export const MEDIA_MUTATION_TOOLS: ProviderTool[] = [
   {
     name: "generate_video",
     description:
-      "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes; requires approval before any API call is made. Unsure which provider/model supports video? Call list_media_models first; otherwise a capable model is auto-selected (e.g. Agnes AI agnes-video-2.5-flash).",
+      "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes. Unsure which provider/model supports video? Call list_media_models first; otherwise a capable model is auto-selected (e.g. Agnes AI agnes-video-2.5-flash).",
     inputSchema: {
       type: "object",
       properties: {
@@ -118,7 +118,7 @@ export const PDF_MUTATION_TOOLS: ProviderTool[] = [
   {
     name: "create_pdf",
     description:
-      "Create a real PDF file in the project from plain text/markdown-ish content (headings from # lines are kept as text lines). Requires approval. To revise an existing PDF, read_pdf it first, then create_pdf a replacement at the same path. ASCII text only — non-ASCII characters are replaced.",
+      "Create a real PDF file in the project from plain text/markdown-ish content (headings from # lines are kept as text lines). To revise an existing PDF, read_pdf it first, then create_pdf a replacement at the same path. ASCII text only — non-ASCII characters are replaced.",
     inputSchema: {
       type: "object",
       properties: {

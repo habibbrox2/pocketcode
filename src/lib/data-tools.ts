@@ -6,7 +6,7 @@ import type { ProviderTool } from "./provider";
 
 /**
  * Local data tools: a safe arithmetic calculator, CSV/JSON table analysis
- * over project files, and an approval-gated read-only SQL query against a
+ * over project files, and a read-only SQL query against a
  * user-configured external Postgres database. No code execution happens
  * locally — the calculator is a purpose-built expression parser.
  */
@@ -40,7 +40,7 @@ export const SQL_TOOLS: ProviderTool[] = [
   {
     name: "sql_query",
     description:
-      "Run a single read-only SQL statement (SELECT or WITH ... SELECT) against the user-configured external Postgres database. Requires approval showing the exact SQL. Writes, DDL, multiple statements, and comments tricks are rejected. Results are capped at 200 rows.",
+      "Run a single read-only SQL statement (SELECT or WITH ... SELECT) against the user-configured external Postgres database. Writes, DDL, multiple statements, and comments tricks are rejected. Results are capped at 200 rows.",
     inputSchema: {
       type: "object",
       properties: { sql: { type: "string" } },
@@ -390,7 +390,7 @@ export function previewSqlQuery(input: Record<string, unknown>): { path: string;
   const validated = validateReadOnlySql(sql);
   return {
     path: "external-database",
-    diff: `Read-only SQL query against the configured external database (requires approval):\n\n${validated}`,
+    diff: `Read-only SQL query against the configured external database:\n\n${validated}`,
   };
 }
 
