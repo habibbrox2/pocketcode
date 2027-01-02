@@ -16,7 +16,7 @@ import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type 
  * The styles are injected below, so no extra files are needed.
  */
 
-export type MessageActionKey = "copy" | "regenerate" | "feedback" | "speak";
+export type MessageActionKey = "copy" | "regenerate" | "retry" | "revert" | "feedback" | "speak";
 export type FeedbackKind = "up" | "down";
 
 export type MessageActionsProps = {
@@ -36,6 +36,14 @@ export type MessageActionsProps = {
   onCopy?: (text?: string) => void;
   /** Called when Regenerate is pressed – add a version and the switcher jumps to it */
   onRegenerate?: () => void;
+  /** Called when Retry is pressed (re-run this response) */
+  onRetry?: () => void;
+  /** Keeps the retry arrow spinning while the retry runs */
+  retrying?: boolean;
+  /** Called when Revert is pressed – the host arms it first, then confirms on the second press */
+  onRevert?: () => void;
+  /** Revert is armed: the next press confirms (highlighted until then) */
+  revertArmed?: boolean;
   /** Keeps the regenerate arrow spinning while a new version is written */
   regenerating?: boolean;
   /** "up" or "down" when a thumb is pressed, null when it is taken back, and "down" with a reason when the feedback row is sent */
@@ -137,12 +145,14 @@ const icons = {
   check: "M1.5 8a6.5 6.5 0 1 1 13 0 6.5 6.5 0 0 1-13 0Zm8.9-1.2a.5.5 0 0 0-.8-.6L7.44 9.23 6.35 8.15a.5.5 0 1 0-.7.7l1.5 1.5a.5.5 0 0 0 .76-.06l2.5-3.5Z",
   tick: "M3.5 8.5 6.5 11.5 12.5 4.5",
   redo: "M13 8a5 5 0 1 1-1.46-3.54M13 2.5v2.5h-2.5",
+  retry: "M3 8a5 5 0 1 0 1.46 3.54M3 2.5v2.5h2.5",
+  revert: "M7 3 3.5 6.5 7 10M3.5 6.5H10a3 3 0 0 1 3 3v1a3 3 0 0 1-3 3H7",
   thumb: "M4.5 7v6.5H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h1.5Zm1 6.5h5.95a1.5 1.5 0 0 0 1.47-1.2l.86-4.3A1.5 1.5 0 0 0 12.31 6.2H9.5l.42-2.08A1.4 1.4 0 0 0 7.3 3.1L5.5 6.8v6.7Z",
   next: "M10.85 7.65a.5.5 0 0 1 0 .7L7.2 12a.5.5 0 0 1-.7-.7L9.79 8 6.5 4.7a.5.5 0 1 1 .7-.7l3.65 3.65Z",
   close: "m4.5 4.5 7 7m0-7-7 7",
 };
 
-const DEFAULT_ACTIONS: MessageActionKey[] = ["copy", "regenerate", "feedback", "speak"];
+const DEFAULT_ACTIONS: MessageActionKey[] = ["copy", "regenerate", "retry", "revert", "feedback", "speak"];
 /** Known actions only, each once – an unknown key or a repeat would render a stray or doubled button */
 const cleanActions = (list: unknown): MessageActionKey[] =>
   Array.isArray(list) ? [...new Set(list)].filter((k): k is MessageActionKey => DEFAULT_ACTIONS.includes(k)) : DEFAULT_ACTIONS;
@@ -161,6 +171,10 @@ export function MessageActions({
   onCopy,
   onRegenerate,
   regenerating = false,
+  onRetry,
+  retrying = false,
+  onRevert,
+  revertArmed = false,
   onFeedback,
   reasons = DEFAULT_REASONS,
   onSpeak,
@@ -323,7 +337,7 @@ export function MessageActions({
     announce(next ? "Reading aloud" : "Stopped reading");
   };
 
-  const active = Boolean(copied) || panel || playing || regenerating;
+  const active = Boolean(copied) || panel || playing || regenerating || retrying || revertArmed;
 
   /* ----- One button with its tooltip ----- */
   const button = (o: {
@@ -429,6 +443,34 @@ export function MessageActions({
           </span>
         </span>
       );
+    if (key === "retry")
+      return button({
+        key: "retry",
+        tip: retrying ? "Retrying…" : "Retry",
+        labelText: "Retry response",
+        onClick: () => { onRetry?.(); announce("Retrying"); },
+        extra: { "data-busy": retrying ? "" : undefined },
+        children: (
+          <span className="ui-mac__icon">
+            <span className="ui-mac__spin" data-spin={retrying ? "" : undefined}>
+              <Glyph d={icons.retry} />
+            </span>
+          </span>
+        ),
+      });
+    if (key === "revert")
+      return button({
+        key: "revert",
+        tip: revertArmed ? "Tap again to revert" : "Revert to here",
+        labelText: revertArmed ? "Confirm revert to here" : "Revert conversation to here",
+        onClick: () => { onRevert?.(); announce(revertArmed ? "Reverting" : "Tap the revert button again to confirm"); },
+        pressed: revertArmed,
+        children: (
+          <span className="ui-mac__icon">
+            <Glyph d={icons.revert} />
+          </span>
+        ),
+      });
     if (key === "feedback")
       return (
         <Fragment key="feedback">

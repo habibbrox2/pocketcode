@@ -241,6 +241,24 @@ export function Workspace() {
     } finally { setBusy(false); }
   };
 
+  /** Rewind the conversation to just before a message (deletes it and everything after). */
+  const revertToMessage = async (message: MessageDTO): Promise<boolean> => {
+    if (!session) return false;
+    try {
+      const result = await requestJSON(`/api/sessions/${session.id}/revert`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ messageId: message.id }),
+      }) as { workspace: BootstrapDTO };
+      applyWorkspace(result.workspace);
+      return true;
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not revert messages", true);
+      await load(session.id, true);
+      return false;
+    }
+  };
+
   const retry = async (runId: string) => {
     if (!session) return;
     setBusy(true);
@@ -579,7 +597,7 @@ export function Workspace() {
             <button type="button" className="standalone-new-project" onClick={() => setStandaloneProjectOpen(true)}><Plus size={15} /> New project</button>
           </span>
         </header>
-        <ChatView session={session} provider={provider} project={STANDALONE_EMPTY_PROJECT} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} hideContextPicker onPreference={updatePreferences} onRefresh={() => load(session?.id, true)} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />
+        <ChatView session={session} provider={provider} project={STANDALONE_EMPTY_PROJECT} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} hideContextPicker onPreference={updatePreferences} onRefresh={() => load(session?.id, true)} onRevert={revertToMessage} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />
         {standaloneProjectOpen && (
           <div className="standalone-sheet-backdrop" onClick={() => setStandaloneProjectOpen(false)}>
             <div className="standalone-sheet" role="dialog" aria-label="Create a project" onClick={(event) => event.stopPropagation()}>
@@ -677,7 +695,7 @@ export function Workspace() {
         <main className="workspace-main">
           <nav className="workspace-tabs" aria-label="Workspace views">{(["chat", "files", "runs"] as Tab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => changeTab(item)}>{item === "chat" ? <MessageSquare size={15} /> : item === "files" ? <Files size={15} /> : <Activity size={15} />}<span>{item === "runs" ? "Run history" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i>{session.pendingActions.length}</i> : item === "runs" && session.runs?.length ? <small>{session.runs.length}</small> : null}</button>)}<div className="tab-spacer" /><span className="context-note">{provider ? <><Bot size={13} /> {provider.protocol === "anthropic" ? "Messages API" : "Chat Completions"}</> : "No model connected"}</span></nav>
           <div className="workspace-view">
-            {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} onPreference={updatePreferences} onRefresh={() => load(session?.id, true)} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />}
+            {tab === "chat" && <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} onPreference={updatePreferences} onRefresh={() => load(session?.id, true)} onRevert={revertToMessage} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />}
             {tab === "files" && <FilesView project={project} selectedPath={selectedPath} onSelect={setSelectedPath} onFileSaved={fileSaved} onWorkspace={applyWorkspace} />}
             {tab === "runs" && <RunsView session={session} />}
             {tab === "settings" && <div className="mobile-settings-view"><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} onOpenConnectors={() => openScreen("connectors", true)} /></div>}

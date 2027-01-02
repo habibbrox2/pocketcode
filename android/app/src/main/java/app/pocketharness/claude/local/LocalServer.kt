@@ -593,6 +593,43 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
                     buildJsonObject { put("workspace", buildBootstrap(store, engine, id)) }
                 }
             }
+            post("/{id}/revert") {
+                api(call) {
+                    val id = call.parameters["id"] ?: throw IllegalArgumentException("Session ID is required.")
+                    val session = store.get("session", id) ?: throw IllegalArgumentException("Session not found.")
+                    val activeRun = store.list("run").firstOrNull {
+                        it.str("sessionId") == id && (it.str("status") == "running" || it.str("status") == "awaiting_approval")
+                    }
+                    if (session.str("status", "idle") == "running" || activeRun != null) {
+                        throw IllegalArgumentException("Stop the current run before reverting this conversation.")
+                    }
+                    val body = call.bodyObject()
+                    val messageId = body.strOrNull("messageId")?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException("messageId is required.")
+                    val messages = store.list("message").filter { it.str("sessionId") == id }
+                    val target = messages.firstOrNull { it.str("id") == messageId }
+                        ?: throw IllegalArgumentException("Message not found.")
+                    val targetSequence = target.int("sequence", 0)
+                    val doomed = messages.filter { it.int("sequence", 0) >= targetSequence }
+                    val doomedMessageIds = doomed.map { it.str("id") }.toSet()
+                    val doomedRunIds = doomed.mapNotNull { it.strOrNull("runId") }.filter { it.isNotBlank() }.toSet()
+                    store.list("toolAction")
+                        .filter {
+                            it.str("sessionId") == id &&
+                                (it.strOrNull("messageId") in doomedMessageIds || it.strOrNull("runId") in doomedRunIds)
+                        }
+                        .forEach { store.delete("toolAction", it.str("id")) }
+                    doomed.forEach { store.delete("message", it.str("id")) }
+                    store.list("run")
+                        .filter { it.str("sessionId") == id && it.str("id") in doomedRunIds }
+                        .forEach { store.delete("run", it.str("id")) }
+                    val updated = session.toMutableMap()
+                    updated["status"] = JsonPrimitive("idle")
+                    updated["updatedAt"] = JsonPrimitive(nowIso())
+                    store.put("session", id, JsonObject(updated))
+                    buildJsonObject { put("ok", true); put("workspace", buildBootstrap(store, engine, id)) }
+                }
+            }
             delete("/{id}") {
                 api(call) {
                     val id = call.parameters["id"] ?: throw IllegalArgumentException("Session ID is required.")
