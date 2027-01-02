@@ -501,7 +501,7 @@ export function Workspace() {
             <button type="button" className="standalone-new-project" onClick={() => setStandaloneProjectOpen(true)}><Plus size={15} /> New project</button>
           </span>
         </header>
-        <ChatView session={session} provider={provider} project={STANDALONE_EMPTY_PROJECT} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} hideContextPicker onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />
+        <ChatView session={session} provider={provider} project={STANDALONE_EMPTY_PROJECT} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} hideControlBar onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />
         {standaloneProjectOpen && (
           <div className="standalone-sheet-backdrop" onClick={() => setStandaloneProjectOpen(false)}>
             <div className="standalone-sheet" role="dialog" aria-label="Create a project" onClick={(event) => event.stopPropagation()}>
