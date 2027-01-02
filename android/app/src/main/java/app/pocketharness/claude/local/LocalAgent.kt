@@ -43,10 +43,10 @@ Rules:
 - Keep responses concise on a phone: explain what changed, identify paths, report checks honestly, and mention remaining risks.
 - Call one tool at a time when practical. Never repeat a rejected mutation unless the user asks."""
 
-private val MUTATING_TOOLS = setOf("write_file", "patch_file", "delete_file", "generate_image", "create_pdf", "sql_query", "text_to_speech")
+private val MUTATING_TOOLS = setOf("write_file", "patch_file", "delete_file", "generate_image", "generate_video", "create_pdf", "sql_query", "text_to_speech")
 
 /** Mutations gated by their own capability toggles (imageTools/pdfTools), not fileTools. */
-private val MEDIA_MUTATING_TOOL_NAMES = setOf("generate_image", "create_pdf")
+private val MEDIA_MUTATING_TOOL_NAMES = setOf("generate_image", "generate_video", "create_pdf")
 private val MEDIA_READ_TOOL_NAMES = setOf("analyze_image", "ocr_image", "read_pdf")
 
 /** Approval-gated tool-pack mutations (their own toggles: sqlTools / voiceTools). */
@@ -230,6 +230,13 @@ private val MEDIA_MUTATION_TOOLS: List<LocalProviderTool> = listOf(
         "Generate an image with the configured OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made.",
         toolObjectSchema(buildJsonObject {
             put("prompt", toolProp("string")); put("path", toolProp("string")); put("model", toolProp("string")); put("size", toolProp("string"))
+        }, listOf("prompt")),
+    ),
+    LocalProviderTool(
+        "generate_video",
+        "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes; requires approval before any API call is made. The capable video model is auto-selected from your configured providers (e.g. Agnes AI agnes-video-2.5-flash) when possible.",
+        toolObjectSchema(buildJsonObject {
+            put("prompt", toolProp("string")); put("path", toolProp("string")); put("model", toolProp("string")); put("seconds", toolProp("string")); put("aspect_ratio", toolProp("string"))
         }, listOf("prompt")),
     ),
 )
@@ -996,7 +1003,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         val mediaToolList = if (directChat || !hasProject) emptyList() else buildList {
             if (preferences.bool("imageTools", false)) {
                 addAll(MEDIA_READ_TOOLS)
-                if (connection.protocol == "openai") addAll(MEDIA_MUTATION_TOOLS)
+                if (connection.protocol == "openai" || store.list("provider").any { it.str("protocol") == "openai" }) addAll(MEDIA_MUTATION_TOOLS)
             }
             if (preferences.bool("pdfTools", true)) {
                 addAll(PDF_READ_TOOLS)
@@ -1312,7 +1319,16 @@ class LocalAgentEngine(private val store: LocalStore) {
                             input = input,
                         )
                     } else if (toolName in MEDIA_MUTATING_TOOL_NAMES) {
-                        val mediaResult = commitMediaMutation(session.str("projectId"), toolName, input, store.connection(provider))
+                        val mediaConnection = if (toolName == "generate_image" || toolName == "generate_video") {
+                            resolveMediaConnectionLocal(
+                                if (toolName == "generate_image") "image" else "video",
+                                provider.str("id"),
+                                input.strOrNull("model"),
+                            )?.connection ?: store.connection(provider)
+                        } else {
+                            store.connection(provider)
+                        }
+                        val mediaResult = commitMediaMutation(session.str("projectId"), toolName, input, mediaConnection)
                         toolImage = mediaResult.second
                         mediaResult.first
                     } else if (toolName == "text_to_speech") {
@@ -1603,6 +1619,10 @@ class LocalAgentEngine(private val store: LocalStore) {
             val prompt = input.strOrNull("prompt") ?: "image"
             return "assets/generated-${slugifyMedia(prompt)}.png"
         }
+        if (name == "generate_video") {
+            val prompt = input.strOrNull("prompt") ?: "video"
+            return "assets/generated-${slugifyMedia(prompt)}.mp4"
+        }
         val title = input.strOrNull("title")?.takeIf { it.isNotBlank() } ?: "document"
         return "docs/${slugifyMedia(title)}.pdf"
     }
@@ -1748,14 +1768,21 @@ class LocalAgentEngine(private val store: LocalStore) {
     }
 
     private fun fetchBinaryBytes(url: String, kind: String): ByteArray {
-        val cap = if (kind == "pdf") 20_000_000 else 4_000_000
-        val (bytes, contentType, _) = httpGetFollowingRedirects(url, if (kind == "pdf") "application/pdf,*/*" else "image/*,*/*", cap)
+        val cap = when (kind) { "pdf" -> 20_000_000; "video" -> 2_900_000; else -> 4_000_000 }
+        val (bytes, contentType, _) = httpGetFollowingRedirects(url, when (kind) { "pdf" -> "application/pdf,*/*"; "video" -> "video/*,*/*"; else -> "image/*,*/*" }, cap)
         val type = contentType.lowercase()
         if (kind == "image" && !type.contains("image/") && sniffImageMime(bytes) == null) {
             throw IllegalArgumentException("That URL did not return an image.")
         }
         if (kind == "pdf" && !type.contains("pdf") && !bytes.copyOfRange(0, minOf(5, bytes.size)).toString(Charsets.ISO_8859_1).startsWith("%PDF-")) {
             throw IllegalArgumentException("That URL did not return a PDF.")
+        }
+        if (kind == "video") {
+            val isMp4 = bytes.size >= 8 && bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() && bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()
+            val isWebm = bytes.size >= 4 && bytes[0] == 0x1a.toByte() && bytes[1] == 0x45.toByte() && bytes[2] == 0xdf.toByte() && bytes[3] == 0xa3.toByte()
+            if (!type.contains("video/") && !isMp4 && !isWebm) {
+                throw IllegalArgumentException("That URL did not return a video.")
+            }
         }
         return bytes
     }
@@ -3770,16 +3797,18 @@ class LocalAgentEngine(private val store: LocalStore) {
 
     private suspend fun executeMediaReadTool(projectId: String, name: String, input: JsonObject, connection: LocalProviderConnection): String {
         if (name == "analyze_image" || name == "ocr_image") {
+            val visionConnection = if (isVisionModelLocal(connection.model)) connection
+                else resolveMediaConnectionLocal("vision", connection.id, null)?.connection ?: connection
             val image = resolveImageSource(projectId, input)
             if (name == "ocr_image") {
                 val language = input.strOrNull("language")?.takeIf { it.isNotBlank() }
                 val languagePart = if (language != null) " (expected language: $language)" else ""
                 val prompt = "Transcribe ALL text visible in this image (${image.third}) verbatim$languagePart. Preserve line breaks and reading order. Output only the transcription, with no commentary. Mark illegible runs as [illegible]."
-                return callVisionLocal(connection, prompt, listOf(image))
+                return callVisionLocal(visionConnection, prompt, listOf(image))
             }
             val question = input.strOrNull("question")?.takeIf { it.isNotBlank() }?.take(1000)
                 ?: "Describe this image in detail: what it shows, any text, objects, layout, and notable details."
-            return callVisionLocal(connection, "Image source: ${image.third}\nQuestion: $question", listOf(image))
+            return callVisionLocal(visionConnection, "Image source: ${image.third}\nQuestion: $question", listOf(image))
         }
         if (name == "read_pdf") {
             val pathValue = input.strOrNull("path")?.takeIf { it.isNotBlank() }
@@ -4044,6 +4073,11 @@ class LocalAgentEngine(private val store: LocalStore) {
             if (prompt.isEmpty()) throw IllegalArgumentException("generate_image requires a prompt.")
             val model = input.strOrNull("model")?.takeIf { it.isNotBlank() } ?: "gpt-image-1"
             "Generate an image ($model) and save it to $path:\n\n${prompt.take(2000)}"
+        } else if (name == "generate_video") {
+            val prompt = input.str("prompt").trim()
+            if (prompt.isEmpty()) throw IllegalArgumentException("generate_video requires a prompt.")
+            val model = input.strOrNull("model")?.takeIf { it.isNotBlank() } ?: "auto-selected video model"
+            "Generate a video ($model) and save it to $path:\n\n${prompt.take(2000)}"
         } else {
             val content = input.str("content")
             if (content.isBlank()) throw IllegalArgumentException("create_pdf requires non-empty content.")
@@ -4077,6 +4111,195 @@ class LocalAgentEngine(private val store: LocalStore) {
                 put("createdAt", timestamp); put("updatedAt", timestamp)
             })
         }
+    }
+
+    private fun isImageGenerationModelLocal(id: String): Boolean {
+        val m = id.lowercase()
+        if (m.isEmpty()) return false
+        if (Regex("(^|[-_/])vl($|[-_])").containsMatchIn(m) && !m.contains("image")) return false
+        return Regex("image|dall|flux|sdxl|stable[-_ ]?diffusion|imagen|midjourney|recraft|ideogram|seedream|nano-banana|gpt-image").containsMatchIn(m)
+    }
+
+    private fun isVideoGenerationModelLocal(id: String): Boolean {
+        val m = id.lowercase()
+        return m.isNotEmpty() && Regex("video|sora|kling|runway|pika|veo|luma|hailuo|t2v").containsMatchIn(m)
+    }
+
+    private fun isVisionModelLocal(id: String): Boolean {
+        val m = id.lowercase()
+        return m.isNotEmpty() && Regex("gpt-4o|gpt-4\\.1|gpt-5|gpt-4-turbo|claude-3|claude-4|claude-sonnet|claude-opus|gemini|qwen[^/]*vl|(^|[-_/])vl($|[-_])|vision|llava|pixtral|mistral-large|mistral-medium|kimi|glm-4v|glm-4\\.5v|internvl|step-1|agnes-1\\.5|agnes-2|agnes-3|llama-3\\.2-vision|llama-4|molmo|phi-3-vision|phi-4|ernie-4|hunyuan").containsMatchIn(m)
+    }
+
+    private fun mediaModelMatchesLocal(kind: String, id: String): Boolean = when (kind) {
+        "image" -> isImageGenerationModelLocal(id)
+        "video" -> isVideoGenerationModelLocal(id)
+        else -> isVisionModelLocal(id)
+    }
+
+    private fun mediaPreferenceScoreLocal(kind: String, id: String): Double {
+        val m = id.lowercase()
+        var score = Regex("\\d+(?:\\.\\d+)?").findAll(m).sumOf { it.value.toDoubleOrNull() ?: 0.0 }
+        if (kind == "image" && (m.contains("gpt-image") || m.contains("agnes-image"))) score += 5
+        if (kind == "video" && m.contains("agnes-video")) score += 5
+        if (m.contains("flash")) score += 0.5
+        return score
+    }
+
+    private fun pickMediaModelLocal(models: List<String>, kind: String, explicit: String?): String? {
+        val cleaned = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val wanted = explicit?.trim()?.takeIf { it.isNotEmpty() }
+        if (wanted != null && mediaModelMatchesLocal(kind, wanted)) return wanted
+        return cleaned.filter { mediaModelMatchesLocal(kind, it) }
+            .sortedWith(compareByDescending<String> { mediaPreferenceScoreLocal(kind, it) }.thenBy { it })
+            .firstOrNull()
+    }
+
+    private fun knownMediaModelsLocal(kind: String, baseUrl: String): List<String> {
+        if (!baseUrl.contains("agnes-ai.com", ignoreCase = true)) return emptyList()
+        return when (kind) {
+            "image" -> listOf("agnes-image-2.5-flash", "agnes-image-2.1-flash", "agnes-image-2.0-flash")
+            "video" -> listOf("agnes-video-2.5-flash", "agnes-video-2.5")
+            else -> emptyList()
+        }
+    }
+
+    private fun defaultMediaModelLocal(kind: String, baseUrl: String): String? {
+        val known = knownMediaModelsLocal(kind, baseUrl)
+        if (known.isNotEmpty()) return known.first()
+        if (kind == "image" && baseUrl.contains("api.openai.com", ignoreCase = true)) return "gpt-image-1"
+        if (kind == "image" && baseUrl.contains("openrouter.ai", ignoreCase = true)) return "openai/gpt-5-image-mini"
+        return null
+    }
+
+    private data class ResolvedMedia(val connection: LocalProviderConnection, val model: String, val providerName: String, val switched: Boolean)
+
+    /**
+     * Resolve a (provider, model) able to serve a media kind, auto-switching
+     * away from the session provider when its chat model cannot (e.g. an
+     * Anthropic/text-only session with Agnes AI configured gets
+     * agnes-image-2.5-flash). Null when nothing qualifies.
+     */
+    private fun resolveMediaConnectionLocal(kind: String, preferredProviderId: String?, explicitModel: String?): ResolvedMedia? {
+        val candidates = store.list("provider")
+            .map { store.connection(it) }
+            .filter { kind == "vision" || it.protocol == "openai" }
+            .sortedByDescending { it.id == preferredProviderId }
+            .take(5)
+        if (candidates.isEmpty()) return null
+        fun finish(c: LocalProviderConnection, model: String): ResolvedMedia = ResolvedMedia(
+            connection = c.copy(model = model),
+            model = model,
+            providerName = c.name,
+            switched = c.id != candidates.first().id || model != candidates.first().model,
+        )
+        val explicit = explicitModel?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicit != null && mediaModelMatchesLocal(kind, explicit)) return finish(candidates.first(), explicit)
+        for (candidate in candidates) {
+            if (mediaModelMatchesLocal(kind, candidate.model)) return finish(candidate, candidate.model)
+            val known = pickMediaModelLocal(knownMediaModelsLocal(kind, candidate.baseUrl), kind, null)
+            if (known != null) return finish(candidate, known)
+            try {
+                val picked = pickMediaModelLocal(
+                    LocalProviderClient.fetchModels(candidate.protocol, candidate.baseUrl, candidate.apiKey),
+                    kind,
+                    null,
+                )
+                if (picked != null) return finish(candidate, picked)
+            } catch (error: Exception) {
+                // Unreachable catalog: try the next provider, then host defaults.
+            }
+        }
+        for (candidate in candidates) {
+            val fallback = defaultMediaModelLocal(kind, candidate.baseUrl)
+            if (fallback != null) return finish(candidate, fallback)
+        }
+        return null
+    }
+
+    private data class LocalVideoTask(val id: String?, val videoId: String?, val status: String?, val url: String?, val error: String?)
+
+    private fun parseVideoTaskLocal(text: String): LocalVideoTask? {
+        val obj = try { localJson.parseToJsonElement(text) as? JsonObject } catch (error: Exception) { null } ?: return null
+        val errorObj = obj["error"] as? JsonObject
+        return LocalVideoTask(
+            id = obj.strOrNull("id") ?: obj.strOrNull("task_id"),
+            videoId = obj.strOrNull("video_id"),
+            status = obj.strOrNull("status"),
+            url = obj.strOrNull("url"),
+            error = errorObj?.strOrNull("message") ?: (obj["error"] as? JsonPrimitive)?.contentOrNull ?: obj.strOrNull("message"),
+        )
+    }
+
+    /**
+     * Call an OpenAI-compatible provider's Videos API (Agnes AI POST /videos
+     * + /agnesapi poll, or Sora-style GET /videos/{id}) and wait for the
+     * finished clip's URL. Returns (url, model).
+     */
+    private fun generateProviderVideo(connection: LocalProviderConnection, promptRaw: String, modelRaw: String?, secondsRaw: String?, aspectRaw: String?): Pair<String, String> {
+        if (connection.protocol != "openai") {
+            throw IllegalArgumentException("Video generation requires an OpenAI-compatible provider (Anthropic Messages API has no video endpoint).")
+        }
+        val prompt = promptRaw.trim().take(2000)
+        if (prompt.isEmpty()) throw IllegalArgumentException("generate_video requires a prompt.")
+        val known = knownMediaModelsLocal("video", connection.baseUrl)
+        val modelCandidate = modelRaw?.trim().orEmpty()
+        val model = if (Regex("^[A-Za-z0-9._-]{1,80}$").matches(modelCandidate)) {
+            modelCandidate
+        } else if (isVideoGenerationModelLocal(connection.model)) {
+            connection.model
+        } else {
+            known.firstOrNull()
+                ?: throw IllegalArgumentException("No video generation model is available. Add an OpenAI-compatible provider with a video model (e.g. Agnes AI agnes-video-2.5-flash) in Settings, or pass a model explicitly.")
+        }
+        val secondsValue = secondsRaw?.trim()
+        val seconds = if (secondsValue in setOf("4", "5", "10")) secondsValue!! else "5"
+        val aspectValue = aspectRaw?.trim()
+        val aspect = if (aspectValue in setOf("16:9", "9:16", "1:1", "3:4", "4:3", "21:9")) aspectValue!! else "16:9"
+        val base = connection.baseUrl.trimEnd('/')
+        val isAgnes = base.contains("agnes-ai.com", ignoreCase = true)
+        val body = buildJsonObject {
+            put("model", JsonPrimitive(model))
+            put("prompt", JsonPrimitive(prompt))
+            put("seconds", JsonPrimitive(seconds))
+            put("mode", JsonPrimitive("text"))
+            put("aspect_ratio", JsonPrimitive(aspect))
+            if (isAgnes) put("size", JsonPrimitive("720P"))
+        }.toString()
+        val (code, text) = httpPostJson("$base/videos", body, mapOf("authorization" to "Bearer ${connection.apiKey}"), localImageHttpClient)
+        if (code !in 200..299) throw IllegalStateException("Video generation failed with HTTP $code: ${text.take(400)}")
+        val created = parseVideoTaskLocal(text) ?: throw IllegalStateException("Video generation returned an unreadable response.")
+        if (created.status == "completed" && created.url != null) return Pair(created.url!!, model)
+        if (created.status == "failed") throw IllegalStateException(created.error ?: "Video generation failed.")
+        val taskId = created.id ?: created.videoId ?: throw IllegalStateException("Video generation returned no task id to poll.")
+        val origin = try {
+            val parsedUrl = java.net.URL(base)
+            parsedUrl.protocol + "://" + parsedUrl.host + if (parsedUrl.port != -1) ":" + parsedUrl.port else ""
+        } catch (error: Exception) {
+            base
+        }
+        val pollUrl = if (isAgnes) {
+            "$origin/agnesapi?video_id=${java.net.URLEncoder.encode(created.videoId ?: taskId, "UTF-8")}&model_name=${java.net.URLEncoder.encode(model, "UTF-8")}"
+        } else {
+            "$base/videos/${java.net.URLEncoder.encode(taskId, "UTF-8")}"
+        }
+        val deadline = System.currentTimeMillis() + 240_000
+        var lastStatus = created.status ?: "unknown"
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(3_000)
+            val task = try {
+                val (bytes, _, _) = httpGetFollowingRedirects(pollUrl, "application/json", 1_000_000, mapOf("authorization" to "Bearer ${connection.apiKey}"))
+                parseVideoTaskLocal(bytes.toString(Charsets.UTF_8))
+            } catch (error: Exception) {
+                null
+            } ?: continue
+            lastStatus = task.status ?: lastStatus
+            if (task.status == "completed") {
+                val url = task.url ?: throw IllegalStateException("Video generation completed without a video URL.")
+                return Pair(url, model)
+            }
+            if (task.status == "failed") throw IllegalStateException(task.error ?: "Video generation failed.")
+        }
+        throw IllegalStateException("Video generation timed out after 4 minutes (last status: $lastStatus). The provider may still finish the task; try again later.")
     }
 
     private data class LocalGeneratedImage(val dataB64: String, val mime: String, val model: String, val size: String)
@@ -4113,7 +4336,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         val prompt = promptRaw.trim().take(2000)
         if (prompt.isEmpty()) throw IllegalArgumentException("generate_image requires a prompt.")
         val modelCandidate = modelRaw?.trim().orEmpty()
-        val model = if (Regex("^[A-Za-z0-9._-]{1,80}$").matches(modelCandidate)) modelCandidate else "gpt-image-1"
+        val model = if (Regex("^[A-Za-z0-9._-]{1,80}$").matches(modelCandidate)) modelCandidate else if (isImageGenerationModelLocal(connection.model)) connection.model else "gpt-image-1"
         val sizeCandidate = sizeRaw?.trim().orEmpty()
         val size = if (sizeCandidate in setOf("1024x1024", "1024x1792", "1792x1024")) sizeCandidate else "1024x1024"
         val endpoint = "${connection.baseUrl.trimEnd('/')}/images/generations"
@@ -4157,7 +4380,8 @@ class LocalAgentEngine(private val store: LocalStore) {
             ?: throw IllegalArgumentException("No provider is configured for this session. Add one in Settings first.")
         val prompt = promptRaw.trim().take(2000)
         if (prompt.isEmpty()) throw IllegalArgumentException("prompt is required.")
-        val generated = generateProviderImage(store.connection(provider), prompt, modelRaw, sizeRaw)
+        val resolved = resolveMediaConnectionLocal("image", providerId, modelRaw)
+        val generated = generateProviderImage(resolved?.connection ?: store.connection(provider), prompt, resolved?.model ?: modelRaw, sizeRaw)
         val name = localGeneratedImageName(prompt, generated.mime)
         val attachment = buildJsonObject {
             put("name", JsonPrimitive(name))
@@ -4166,7 +4390,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             put("size", JsonPrimitive(Base64.decode(generated.dataB64, Base64.DEFAULT).size))
         }
         val projectId = session.strOrNull("projectId")?.takeIf { it.isNotBlank() }
-        val content = "🖼️ Generated with ${generated.model} (${generated.size})" + if (projectId != null) " — saved to assets/ in Files." else ""
+        val content = "🖼️ Generated with ${generated.model} via ${resolved?.providerName ?: provider.str("name")} (${generated.size})" + if (projectId != null) " — saved to assets/ in Files." else ""
         if (projectId != null) {
             upsertBinaryFile(projectId, "assets/$name", generated.dataB64)
         }
@@ -4194,6 +4418,31 @@ class LocalAgentEngine(private val store: LocalStore) {
                 put("size", JsonPrimitive(Base64.decode(generated.dataB64, Base64.DEFAULT).size))
             }
             return Pair("Generated image saved to $path (${generated.model}, ${generated.size}). Shown in chat and in the Files tab.", image)
+        }
+        if (name == "generate_video") {
+            val prompt = input.str("prompt").trim().take(2000)
+            if (prompt.isEmpty()) throw IllegalArgumentException("generate_video requires a prompt.")
+            val generated = generateProviderVideo(connection, prompt, input.strOrNull("model"), input.strOrNull("seconds"), input.strOrNull("aspect_ratio"))
+            val fileName = path.substringAfterLast('/')
+            fun videoAttachment(data: String, size: Int): JsonObject = buildJsonObject {
+                put("name", JsonPrimitive(fileName))
+                put("mime", JsonPrimitive("video/mp4"))
+                put("data", JsonPrimitive(data))
+                put("size", JsonPrimitive(size))
+            }
+            return try {
+                val bytes = fetchBinaryBytes(generated.first, "video")
+                upsertBinaryFile(projectId, path, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                Pair(
+                    "Generated video saved to $path (${generated.second}). Shown in chat and in the Files tab.",
+                    videoAttachment(Base64.encodeToString(bytes, Base64.NO_WRAP), bytes.size),
+                )
+            } catch (error: Exception) {
+                Pair(
+                    "Generated video (${generated.second}) — too large to store in the project, watch/download it in chat: ${generated.first}",
+                    videoAttachment(generated.first, 0),
+                )
+            }
         }
         throw IllegalArgumentException("Unknown media mutation: $name")
     }
