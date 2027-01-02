@@ -13,6 +13,7 @@ export function NativeRuntime() {
       });
     }
     if (Capacitor.isNativePlatform()) {
+      StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined);
       StatusBar.setStyle({ style: Style.Dark }).catch(() => undefined);
       StatusBar.setBackgroundColor({ color: "#0b0c0e" }).catch(() => undefined);
     }

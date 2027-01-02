@@ -98,3 +98,33 @@
 .standalone-sheet p{margin:0 0 14px;color:#9aa093;font-size:13px;line-height:1.5}
 .standalone-sheet-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 @media (min-width:640px){.standalone-sheet-backdrop{place-items:center}.standalone-sheet{border-radius:20px}}
+
+/* System-bar safe areas (Android edge-to-edge): keep full-screen shells
+   clear of the status bar (top) and gesture/nav bar (bottom), and of
+   landscape notches (left/right). env() is 0 where bars don't overlap
+   (desktop/browser), so this is a no-op there; global border-box makes
+   the padding shrink the content box instead of overflowing 100dvh. */
+.standalone-chat,
+.workspace-loading {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.workspace-fatal {
+  padding-top: max(25px, env(safe-area-inset-top, 0px));
+  padding-bottom: max(25px, env(safe-area-inset-bottom, 0px));
+  padding-left: max(25px, env(safe-area-inset-left, 0px));
+  padding-right: max(25px, env(safe-area-inset-right, 0px));
+}
+.workspace-empty {
+  padding-top: max(20px, env(safe-area-inset-top, 0px));
+  padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));
+  padding-left: max(20px, env(safe-area-inset-left, 0px));
+  padding-right: max(20px, env(safe-area-inset-right, 0px));
+}
+.workspace-app {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.standalone-sheet { padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
