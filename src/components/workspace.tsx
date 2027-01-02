@@ -594,7 +594,7 @@ export function Workspace() {
           <span className="standalone-brand"><span className="brand-mark">P<span /></span><strong>PocketCode</strong><small>Assistant</small></span>
           <span className="standalone-head-actions">
             <button type="button" className="standalone-new-project" onClick={() => { void newSession(); }} disabled={busy}><Plus size={15} /><span className="standalone-head-label">New chat</span></button>
-            <button type="button" className="standalone-new-project" onClick={() => setStandaloneProjectOpen(true)}><Plus size={15} /><span className="standalone-head-label">New project</span></button>
+            <button type="button" className="standalone-new-project" onClick={() => setStandaloneProjectOpen(true)}><Plus size={15} /><span className="standalone-head-label">New project</span></button><button type="button" className="standalone-new-project" onClick={() => openScreen("more", true)} aria-label="All screens and settings"><Menu size={15} /><span className="standalone-head-label">Screens</span></button>
           </span>
         </header>
         <ChatView session={session} provider={provider} project={STANDALONE_EMPTY_PROJECT} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} hideContextPicker onPreference={updatePreferences} onRefresh={() => load(session?.id, true)} onRevert={revertToMessage} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />
@@ -623,6 +623,8 @@ export function Workspace() {
             </div>
           </div>
         )}
+        {activeScreen && <MobileScreenHost screen={activeScreen} data={data} onBack={closeScreen} onNavigate={openScreen} onPreference={updatePreferences} onWorkspace={(workspace) => { applyWorkspace(workspace); if (activeScreen === "projects" && workspace.activeSession?.projectId !== session.projectId) { setScreenStack([]); setTab("chat"); } }} onOpenProvider={openAddProvider} onChangeServer={() => setServerSetupOpen(true)} notify={notify} />}
+        <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
         {toast && <div className={`app-toast show ${toast.error ? "error" : ""}`} role="status"><span>{toast.message}</span></div>}
       </div>
     );
