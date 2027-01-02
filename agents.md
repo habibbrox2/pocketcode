@@ -28,6 +28,19 @@ git branch --show-current
 Do not push or release until agent and sponsor names have been removed from the
 branch and commit metadata.
 
+## 🎨 UI/UX Design Skill
+
+Any UI/UX work (screens, components, CSS, themes, Android chrome, responsive
+behavior) must follow the project design skill:
+
+- Canonical: `.agents/skills/ui-ux-design/SKILL.md`
+- Mirror for Claude Code: `.claude/skills/ui-ux-design/SKILL.md`
+
+It encodes the design tokens, shells, breakpoints, touch/safe-area rules,
+component inventory, and the hard layout rules learned from shipped device
+bugs (320dp row budgets, truncation chains, toast/screen rendering per
+shell, dark system bars). Read it before changing visual code.
+
 ## 🤖 AI Agent Working Guidelines
 
 - After receiving a request, analyze it thoroughly and inspect the relevant
@@ -278,6 +291,7 @@ Before ANY production release, ALL of the following are mandatory:
 | `README.md` | ✅ Updated with runtime app screens system |
 | `SECURITY.md` | ✅ Security policy and guidelines |
 | `ANDROID_QUICKREF.md` | ✅ Android development reference |
+| `.agents/skills/ui-ux-design/SKILL.md` | ✅ UI/UX design system skill (canonical; mirrored at `.claude/skills/ui-ux-design/`) |
 
 ---
 
