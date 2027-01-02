@@ -57,8 +57,10 @@ export const projectFiles = pgTable(
 
 export const sessions = pgTable("sessions", {
   id: uuid("id").primaryKey().defaultRandom(),
+  // Nullable on purpose: a project-less ("standalone") chat session has no
+  // project. Existing deployments: run `npx drizzle-kit push` (or
+  // `ALTER TABLE sessions ALTER COLUMN project_id DROP NOT NULL`).
   projectId: uuid("project_id")
-    .notNull()
     .references(() => projects.id, { onDelete: "cascade" }),
   providerId: uuid("provider_id").references(() => providers.id, { onDelete: "set null" }),
   title: text("title").notNull().default("New session"),

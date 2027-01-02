@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App } from "@capacitor/app";
+import { STANDALONE_EMPTY_PROJECT, isStandaloneChatSession } from "@/lib/standalone-chat";
 import { Capacitor } from "@capacitor/core";
 import {
   Activity,
@@ -81,6 +82,7 @@ export function Workspace() {
   const [firstProjectName, setFirstProjectName] = useState("");
   const [firstProjectDescription, setFirstProjectDescription] = useState("");
   const [creatingFirstProject, setCreatingFirstProject] = useState(false);
+  const [standaloneProjectOpen, setStandaloneProjectOpen] = useState(false);
   const optimisticCounter = useRef(0);
   const drawerTouchStartX = useRef<number | null>(null);
   const session = data?.activeSession ?? null;
@@ -434,13 +436,13 @@ export function Workspace() {
   };
 
   const newSession = async () => {
-    if (!project) return;
+    if (!project && !isStandaloneChatSession(session, data?.projects ?? [])) return;
     // Already on a fresh empty chat: just go there (and close the
     // drawer) instead of stacking up another empty conversation.
     if (isFreshEmptySession(session)) { setNavOpen(false); setScreenStack([]); setTab("chat"); return; }
     setBusy(true);
     try {
-      const result = await requestJSON("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, providerId: data?.providers.find((item) => item.isActive)?.id ?? provider?.id }) }) as { workspace: BootstrapDTO };
+      const result = await requestJSON("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(project ? { projectId: project.id } : {}), providerId: data?.providers.find((item) => item.isActive)?.id ?? provider?.id }) }) as { workspace: BootstrapDTO };
       applyWorkspace(result.workspace); setNavOpen(false); setTab("chat"); notify("New session ready");
     } catch (error) { notify(error instanceof Error ? error.message : "Could not create session", true); }
     finally { setBusy(false); }
@@ -483,6 +485,53 @@ export function Workspace() {
   if (serverSetupOpen) return <ServerSetup title="Change Pocket Code server" currentUrl={getApiBase()} canCancel={Boolean(data)} onCancel={() => setServerSetupOpen(false)} onConnected={serverConnected} />;
   if (initialLoading && !data) return <div className="workspace-loading"><div className="loading-brand"><span className="brand-mark">P<span /></span><strong>POCKET HARNESS</strong></div><div className="loading-line"><span /></div><p>Opening persistent workspace…</p></div>;
   if (fatalError && !data) return <div className="workspace-fatal"><CircleAlert size={30} /><h1>Workspace unavailable</h1><p>{fatalError}</p>{getApiBase() && <small>Server: {getApiBase()}</small>}<Button onClick={() => load()}><RefreshCw size={16} /> Retry connection</Button><Button variant="outline" onClick={() => setServerSetupOpen(true)}><Settings2 size={16} /> Change server URL</Button><Link href="/">Return to overview</Link></div>;
+  // Standalone chatbot mode: the active session is stored without a
+  // project (projectId = null) and no projects exist, so render the
+  // chatbot directly instead of the workspace (no tabs, no project
+  // picker). These sessions need no project at all; creating a real
+  // project from the header sheet switches to the full workspace.
+  // See lib/standalone-chat.ts.
+  if (data && session && isStandaloneChatSession(session, data.projects)) {
+    return (
+      <div className="standalone-chat">
+        <header className="standalone-chat-head">
+          <span className="standalone-brand"><span className="brand-mark">P<span /></span><strong>PocketCode</strong><small>Assistant</small></span>
+          <span className="standalone-head-actions">
+            <button type="button" className="standalone-new-project" onClick={() => { void newSession(); }} disabled={busy}><Plus size={15} /> New chat</button>
+            <button type="button" className="standalone-new-project" onClick={() => setStandaloneProjectOpen(true)}><Plus size={15} /> New project</button>
+          </span>
+        </header>
+        <ChatView session={session} provider={provider} project={STANDALONE_EMPTY_PROJECT} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} hideContextPicker onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />
+        {standaloneProjectOpen && (
+          <div className="standalone-sheet-backdrop" onClick={() => setStandaloneProjectOpen(false)}>
+            <div className="standalone-sheet" role="dialog" aria-label="Create a project" onClick={(event) => event.stopPropagation()}>
+              <h2>Create a project</h2>
+              <p>Projects add files, coding tools, and build runtimes. Until then, this chat works entirely on its own — no project needed.</p>
+              <label className="workspace-empty-field"><span>Project name</span><input value={firstProjectName} onChange={(event) => setFirstProjectName(event.target.value)} placeholder="My coding project" maxLength={80} /></label>
+              <label className="workspace-empty-field"><span>Description</span><textarea value={firstProjectDescription} onChange={(event) => setFirstProjectDescription(event.target.value)} placeholder="What should the agent understand about this workspace?" rows={3} maxLength={600} /></label>
+              <div className="standalone-sheet-actions">
+                <Button variant="outline" onClick={() => setStandaloneProjectOpen(false)}>Cancel</Button>
+                <Button disabled={!firstProjectName.trim() || creatingFirstProject} onClick={async () => {
+                  setCreatingFirstProject(true);
+                  try {
+                    const result = await requestJSON("/api/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: firstProjectName.trim(), description: firstProjectDescription, providerId: data.providers.find((item) => item.isActive)?.id }) }) as { workspace: BootstrapDTO };
+                    applyWorkspace(result.workspace);
+                    setFirstProjectName("");
+                    setFirstProjectDescription("");
+                    setStandaloneProjectOpen(false);
+                    notify("Project created");
+                  } catch (error) { notify(error instanceof Error ? error.message : "Could not create project", true); }
+                  finally { setCreatingFirstProject(false); }
+                }}>{creatingFirstProject ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create project</Button>
+              </div>
+            </div>
+          </div>
+        )}
+        {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.message}</div>}
+      </div>
+    );
+  }
+
   if (data && !project) return (
     <div className="workspace-empty">
       <div className="workspace-empty-card">

@@ -244,6 +244,7 @@ export function ChatView({
   notify,
   onOpenScreen,
   onOpenTab,
+  hideContextPicker,
   onPreference,
 }: {
   session: SessionDTO;
@@ -264,6 +265,8 @@ export function ChatView({
   onOpenScreen: (screen: MobileScreen) => void;
   /** Switch the main workspace tab (chat/files/runs/settings) — used by Jarvis navigation too. */
   onOpenTab?: (tab: "chat" | "files" | "runs" | "settings") => void;
+  /** Hide only the project/context picker (standalone chatbot mode — model + mode controls stay). */
+  hideContextPicker?: boolean;
   onPreference: (values: Partial<AppPreferences>) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState("");
@@ -735,7 +738,7 @@ export function ChatView({
 
   return (
     <div className="chat-view" data-theme="dark">
-      <div className="chat-control-bar" aria-label="Model, mode and context controls">
+      <div className={hideContextPicker ? "chat-control-bar chat-control-bar--no-context" : "chat-control-bar"} aria-label="Model, mode and context controls">
         <div className="chat-control-wrap chat-control-model">
           <button type="button" className="chat-control-button" onClick={openModelPicker} disabled={!provider || busy} aria-haspopup="true" aria-expanded={isModelPickerOpen} aria-label={`Model: ${activeModel || "Select model"}. Tap to change model`}><Cpu size={15} /><span title={activeModel || "Select model"}>{activeModel || "Select model"}</span><ChevronDown size={14} /></button>
           {isModelPickerOpen && <div className="model-picker-menu chat-control-menu" aria-label="Available models">
@@ -753,10 +756,10 @@ export function ChatView({
           options={[{ value: "direct", label: "Assistant" }, { value: "fast", label: "Fast" }, { value: "reasoning", label: "Reasoning" }]}
           onChange={(value) => onSelectionChange?.({ mode: value })}
         />
-        <div className="chat-control-wrap chat-control-context">
+        {!hideContextPicker && (<div className="chat-control-wrap chat-control-context">
           <button type="button" className="chat-control-button" onClick={() => setOpenMenu(isContextPickerOpen ? null : "context")} disabled={busy} aria-haspopup="true" aria-expanded={isContextPickerOpen} aria-label={`Context: ${project.name}. Tap to switch context`}><span title={project.name}>{project.name}</span><ChevronDown size={14} /></button>
           {isContextPickerOpen && <div className="model-picker-menu chat-control-menu context-picker-menu" aria-label="Select context">{(projects?.length ? projects : [project]).map((item) => <button key={item.id} type="button" aria-current={item.id === project.id ? "true" : undefined} aria-label={`Select context ${item.name}`} className={item.id === project.id ? "active" : ""} onClick={async () => { setOpenMenu(null); if (item.id !== project.id) await onSelectContext?.(item.id); }}><span>{item.name}</span>{item.id === project.id && <Check size={14} />}</button>)}</div>}
-        </div>
+        </div>)}
       </div>
       <div className="message-scroll" ref={scrollRef}>
         {!messages.length ? <div className="empty-chat">

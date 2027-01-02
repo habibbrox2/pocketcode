@@ -120,7 +120,8 @@ export type ToolActionDTO = {
 
 export type SessionDTO = {
   id: string;
-  projectId: string;
+  /** Null for standalone (project-less) chat sessions. */
+  projectId: string | null;
   providerId: string | null;
   title: string;
   model: string;

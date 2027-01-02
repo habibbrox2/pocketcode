@@ -81,3 +81,20 @@
 .preview-host{flex:1;min-height:320px}
 .preview-frame{width:100%;height:100%;min-height:320px;border:0;display:block}
 .preview-error{display:flex;gap:8px;align-items:flex-start;padding:14px;font-size:13px;color:#b91c1c}
+
+/* Standalone chatbot (no project created/selected) */
+.standalone-chat{display:flex;flex-direction:column;height:100dvh;background:#101214;color:#e7eaee}
+.standalone-chat-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid #24272c;background:#17191d;flex-shrink:0}
+.standalone-brand{display:inline-flex;align-items:center;gap:9px;min-width:0}
+.standalone-brand strong{font-size:15px;white-space:nowrap}
+.standalone-brand small{color:#9aa093;font-size:11px;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
+.standalone-head-actions{display:inline-flex;gap:8px;flex-shrink:0}
+.standalone-new-project{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid #2c2f36;background:#1d2025;color:#e7eaee;font-size:13px;font-weight:600;cursor:pointer}
+.standalone-new-project:disabled{opacity:.5;cursor:default}
+.standalone-chat .chat-view{flex:1;min-height:0}
+.standalone-sheet-backdrop{position:fixed;inset:0;background:rgb(0 0 0/.55);display:grid;place-items:end center;z-index:60}
+.standalone-sheet{width:min(480px,100%);max-height:88dvh;overflow:auto;background:#17191d;border:1px solid #2c2f36;border-radius:20px 20px 0 0;padding:20px;color:#e7eaee}
+.standalone-sheet h2{margin:0 0 6px;font-size:18px}
+.standalone-sheet p{margin:0 0 14px;color:#9aa093;font-size:13px;line-height:1.5}
+.standalone-sheet-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+@media (min-width:640px){.standalone-sheet-backdrop{place-items:center}.standalone-sheet{border-radius:20px}}

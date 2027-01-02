@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { messages, providers, runs, sessions, toolActions } from "@/db/schema";
+import { messages, projects, providers, runs, sessions, toolActions } from "@/db/schema";
 import { callProvider, type ChatMode, type ProviderConnection } from "./provider";
 import type { AttachmentDTO } from "./types";
 import { decryptSecret } from "./secrets";
@@ -214,7 +214,8 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
   const state = parseState(run.state);
   const runModeValue = state.mode;
   const directChat = runModeValue === "direct";
-  const codeSandboxEnabled = !directChat && preferences.codeSandbox && isCodeSandboxConfigured();
+  const hasProject = Boolean(session.projectId);
+  const codeSandboxEnabled = !directChat && hasProject && preferences.codeSandbox && isCodeSandboxConfigured();
   const pistonEnabled = !directChat && preferences.pistonRuntime;
   const sandboxNote = codeSandboxEnabled
     ? "\n\nCodeSandbox sandbox availability:\n- Use sandbox_run_command to run real shell commands and code in an isolated CodeSandbox VM with the current project files synced. Every command requires explicit user approval.\n- Sandbox-only file changes are ephemeral and do not modify saved project files. Use write_file, patch_file, and delete_file for durable edits."
@@ -232,11 +233,14 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
   const pistonNote = pistonEnabled
     ? "\n\nRemote code execution availability:\n- Use run_code to execute single-file programs (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Bash, and more) on the free Piston API. Every run requires explicit user approval, and the code is sent to the public emkc.org service — never put secrets in it.\n- run_code is ephemeral and has no project filesystem: paste the complete program. For whole-project shell commands (npm install/test/dev), use sandbox_run_command when available."
     : "";
-  const systemPrompt = `${baseSystemPrompt}${personalization ? `\n\n${personalization}` : ""}${sandboxNote}${pistonNote}${directNote}`;
+  const projectlessNote = !hasProject && !directChat
+    ? "\n\nNo project is open (standalone chat): file tools, data/media file tools, and the CodeSandbox sandbox are unavailable because this session is stored without a project. Answer from the conversation; web, research, public-API tools, and run_code remain available. Suggest creating a project when file access or whole-project builds are needed."
+    : "";
+  const systemPrompt = `${baseSystemPrompt}${personalization ? `\n\n${personalization}` : ""}${sandboxNote}${pistonNote}${projectlessNote}${directNote}`;
   const remoteTools = !directChat && preferences.networkEgress && preferences.connectorDiscovery ? await connectorProviderTools() : [];
   const webTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? WEB_TOOLS : [];
   const exaTools = !directChat && preferences.networkEgress && preferences.exaSearch && preferences.toolAccess !== "on_demand" && Boolean(resolveExaApiKey(preferences.exaApiKey)) ? EXA_TOOLS : [];
-  const mediaTools = directChat ? [] : [
+  const mediaTools = directChat || !hasProject ? [] : [
     ...(preferences.imageTools ? MEDIA_READ_TOOLS : []),
     ...(preferences.imageTools && provider.protocol === "openai" ? MEDIA_MUTATION_TOOLS : []),
     ...(preferences.pdfTools ? [...PDF_READ_TOOLS, ...PDF_MUTATION_TOOLS] : []),
@@ -245,10 +249,10 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
   const publicApiTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? PUBLIC_API_TOOLS : [];
   const searxngTools = researchTools.length && resolveSearxngInstance(preferences) ? SEARXNG_TOOLS : [];
   const searchApiTools = !directChat && preferences.networkEgress && preferences.searchApiTools && preferences.toolAccess !== "on_demand" ? availableSearchApiTools(preferences) : [];
-  const dataToolList = !directChat && preferences.dataTools ? DATA_TOOLS : [];
+  const dataToolList = !directChat && hasProject && preferences.dataTools ? DATA_TOOLS : [];
   const sqlToolList = !directChat && preferences.networkEgress && preferences.sqlTools && isSqlConfigured(preferences.sqlConnectionString) ? SQL_TOOLS : [];
-  const voiceToolList = !directChat && preferences.networkEgress && preferences.voiceTools && voiceToolsConfigured(preferences) ? VOICE_MUTATION_TOOLS : [];
-  const fileTools = directChat ? [] : HARNESS_TOOLS.filter((tool) => preferences.fileTools || !MUTATING_TOOLS.has(tool.name));
+  const voiceToolList = !directChat && hasProject && preferences.networkEgress && preferences.voiceTools && voiceToolsConfigured(preferences) ? VOICE_MUTATION_TOOLS : [];
+  const fileTools = directChat || !hasProject ? [] : HARNESS_TOOLS.filter((tool) => preferences.fileTools || !MUTATING_TOOLS.has(tool.name));
   const availableTools = directChat ? [] : [...fileTools, ...(codeSandboxEnabled ? [codeSandboxTool()] : []), ...(pistonEnabled ? [pistonTool()] : []), ...webTools, ...exaTools, ...dataToolList, ...researchTools, ...publicApiTools, ...searxngTools, ...searchApiTools, ...mediaTools, ...sqlToolList, ...voiceToolList, ...remoteTools];
   if (state.pendingResults.length) {
     appendToolResults(provider.protocol, state.messages, state.pendingResults);
@@ -376,7 +380,7 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
               ? { path: null, diff: runCodePreview(call.input) }
               : remoteNeedsApproval
               ? { path: null, diff: `Remote MCP mutation: ${call.name}\n${JSON.stringify(call.input, null, 2)}` }
-              : await previewMutation(session.projectId, call.name, call.input);
+              : await previewMutation(session.projectId ?? "", call.name, call.input);
           await db.insert(toolActions).values({
             runId,
             sessionId: session.id,
@@ -412,10 +416,10 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
                 : PUBLIC_API_TOOL_NAMES.has(call.name)
                   ? await executePublicApiTool(call.name, call.input, signal)
                 : DATA_TOOL_NAMES.has(call.name)
-                  ? await executeDataReadTool(session.projectId, call.name, call.input)
+                  ? await executeDataReadTool(session.projectId ?? "", call.name, call.input)
                   : MEDIA_READ_TOOL_NAMES.has(call.name)
-                    ? await executeMediaReadTool(session.projectId, call.name, call.input, { connection, signal })
-                    : await executeReadTool(session.projectId, call.name, call.input);
+                    ? await executeMediaReadTool(session.projectId ?? "", call.name, call.input, { connection, signal })
+                    : await executeReadTool(session.projectId ?? "", call.name, call.input);
         await db.update(messages).set({ status: "complete", toolOutput: result }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result });
       } catch (error) {
@@ -573,7 +577,7 @@ export async function resolveRunActions(
       try {
         output = action.toolName === CODESANDBOX_TOOL_NAME
           ? await (async () => {
-              const result = await runSandboxCommand(session.projectId, action.input.command, state.sandboxId);
+              const result = await runSandboxCommand(session.projectId ?? "", action.input.command, state.sandboxId);
               state.sandboxId = result.sandboxId;
               return result.output;
             })()
@@ -582,12 +586,12 @@ export async function resolveRunActions(
             : action.toolName.startsWith("mcp_")
             ? await executeConnectorTool(action.toolName, action.input, signal)
             : MEDIA_MUTATING_TOOL_NAMES.has(action.toolName)
-              ? await commitMediaMutation(session.projectId, action.toolName, action.input, { connection: connectionFor(provider), signal })
+              ? await commitMediaMutation(session.projectId ?? "", action.toolName, action.input, { connection: connectionFor(provider), signal })
               : action.toolName === VOICE_TOOL_NAME
-                ? await commitVoiceMutation(session.projectId, action.input, { preferences, signal })
+                ? await commitVoiceMutation(session.projectId ?? "", action.input, { preferences, signal })
                 : action.toolName === SQL_TOOL_NAME
                   ? await commitSqlQuery(action.input, preferences.sqlConnectionString)
-                  : await commitMutation(session.projectId, action.toolName, action.input);
+                  : await commitMutation(session.projectId ?? "", action.toolName, action.input);
         status = "applied";
         isError = false;
       } catch (error) {
@@ -653,7 +657,11 @@ export async function retryRun(runId: string, sessionId: string) {
   return driveRun(runId);
 }
 
-export async function createSession(projectId: string, providerId?: string) {
+export async function createSession(projectId: string | null, providerId?: string) {
+  if (projectId) {
+    const [project] = await db.select().from(projects).where(eq(projects.id, projectId)).limit(1);
+    if (!project) throw new Error("Project not found.");
+  }
   let model = "";
   if (providerId) {
     const [provider] = await db.select().from(providers).where(eq(providers.id, providerId)).limit(1);

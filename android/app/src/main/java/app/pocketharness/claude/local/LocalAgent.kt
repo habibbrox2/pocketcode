@@ -734,13 +734,13 @@ class LocalAgentEngine(private val store: LocalStore) {
         store.put("session", sessionId, JsonObject(map))
     }
 
-    suspend fun createSession(projectId: String, providerId: String?): JsonObject {
+    suspend fun createSession(projectId: String?, providerId: String?): JsonObject {
         val provider = providerId?.let { store.get("provider", it) }
         val id = newId()
         val timestamp = nowIso()
         val row = buildJsonObject {
             put("id", id)
-            put("projectId", projectId)
+            put("projectId", projectId?.let { JsonPrimitive(it) } ?: JsonNull)
             put("providerId", provider?.let { JsonPrimitive(it.str("id")) } ?: JsonNull)
             put("title", "New session")
             put("model", provider?.str("model").orEmpty())
@@ -974,7 +974,8 @@ class LocalAgentEngine(private val store: LocalStore) {
         val rawMode = state["mode"]?.let { (it as? JsonPrimitive)?.contentOrNull }
         val mode = when (rawMode) { "fast" -> "fast"; "reasoning" -> "reasoning"; "direct" -> "direct"; else -> "direct" }
         val directChat = mode == "direct"
-        val fileTools = if (preferences.bool("fileTools", true)) BASE_TOOLS else BASE_TOOLS.filter { it.name !in MUTATING_TOOLS }
+        val hasProject = session.strOrNull("projectId") != null
+        val fileTools = if (!hasProject) emptyList() else if (preferences.bool("fileTools", true)) BASE_TOOLS else BASE_TOOLS.filter { it.name !in MUTATING_TOOLS }
         val connectorRefs = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("connectorDiscovery", true)) {
             connectorToolRefs()
         } else {
@@ -992,7 +993,7 @@ class LocalAgentEngine(private val store: LocalStore) {
         val webToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("webSearch", false) && toolAccess != "on_demand") WEB_TOOLS else emptyList()
         val exaApiKey = preferences.str("exaApiKey")
         val exaToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("exaSearch", false) && toolAccess != "on_demand" && exaApiKey.isNotBlank()) EXA_TOOLS else emptyList()
-        val mediaToolList = if (directChat) emptyList() else buildList {
+        val mediaToolList = if (directChat || !hasProject) emptyList() else buildList {
             if (preferences.bool("imageTools", false)) {
                 addAll(MEDIA_READ_TOOLS)
                 if (connection.protocol == "openai") addAll(MEDIA_MUTATION_TOOLS)
@@ -1002,7 +1003,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                 addAll(PDF_MUTATION_TOOLS)
             }
         }
-        val dataToolList = if (!directChat && preferences.bool("dataTools", true)) DATA_TOOLS else emptyList()
+        val dataToolList = if (!directChat && hasProject && preferences.bool("dataTools", true)) DATA_TOOLS else emptyList()
         val researchToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("webSearch", false) && toolAccess != "on_demand") RESEARCH_TOOLS else emptyList()
         val publicApiToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("webSearch", false) && toolAccess != "on_demand") PUBLIC_API_TOOLS else emptyList()
         val searxngToolList = if (researchToolList.isNotEmpty() && preferences.str("searxngUrl").isNotBlank()) SEARXNG_TOOLS else emptyList()
@@ -1015,7 +1016,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             emptyList()
         }
         val sqlToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("sqlTools", false) && preferences.str("sqlConnectionString").isNotBlank()) SQL_TOOLS else emptyList()
-        val voiceToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("voiceTools", false) && (preferences.str("elevenLabsApiKey").isNotBlank() || preferences.str("cartesiaApiKey").isNotBlank())) VOICE_MUTATION_TOOLS else emptyList()
+        val voiceToolList = if (!directChat && hasProject && preferences.bool("networkEgress", false) && preferences.bool("voiceTools", false) && (preferences.str("elevenLabsApiKey").isNotBlank() || preferences.str("cartesiaApiKey").isNotBlank())) VOICE_MUTATION_TOOLS else emptyList()
         val tools = if (directChat) emptyList() else fileTools + dataToolList + webToolList + exaToolList + researchToolList + publicApiToolList + searxngToolList + searchApiToolList + mediaToolList + sqlToolList + voiceToolList + connectorTools
         val pendingRecovery = state["pendingResults"] as? JsonArray
         if (pendingRecovery != null && pendingRecovery.isNotEmpty()) {
@@ -1055,7 +1056,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                 LocalProviderClient.callProvider(
                     connection = connection,
                     system = baseSystemPrompt +
-                        if (directChat) "\n\nAssistant chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web." else "",
+                        if (directChat) "\n\nAssistant chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web." else if (!hasProject) "\n\nNo project is open (standalone chat): file tools and whole-project builds are unavailable because this session is stored without a project. Answer from the conversation; web, research, and public-API tools remain available. Suggest creating a project when file access is needed." else "",
                     messages = (state["messages"] as? JsonArray) ?: buildJsonArray { },
                     tools = tools,
                     maxTokens = if (mode == "reasoning") {
