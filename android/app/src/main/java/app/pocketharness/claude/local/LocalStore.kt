@@ -178,6 +178,7 @@ class LocalStore(context: Context) {
         put("unsplashApiKey", "")
         put("elevenLabsApiKey", "")
         put("cartesiaApiKey", "")
+        put("codeSandboxApiKey", "")
         put("searxngUrl", "")
         put("firecrawlBaseUrl", "")
         put("inlineVisualizations", true)
@@ -224,7 +225,7 @@ class LocalStore(context: Context) {
         }
         listOf(
             "exaApiKey", "braveApiKey", "tavilyApiKey", "serperApiKey", "firecrawlApiKey", "serpapiApiKey",
-            "openWeatherApiKey", "giphyApiKey", "unsplashApiKey", "elevenLabsApiKey", "cartesiaApiKey",
+            "openWeatherApiKey", "giphyApiKey", "unsplashApiKey", "elevenLabsApiKey", "cartesiaApiKey", "codeSandboxApiKey",
         ).forEach { key ->
             (input[key] as? JsonPrimitive)?.contentOrNull
                 ?.trim()?.takeIf { it.length <= 128 && it.none(Char::isWhitespace) }

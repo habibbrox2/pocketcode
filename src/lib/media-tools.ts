@@ -1,7 +1,11 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { projectFiles } from "@/db/schema";
+import { projectFiles, providers } from "@/db/schema";
+import { decryptSecret } from "./secrets";
+import { fetchProviderModels } from "./provider-models";
 import { callProvider, type ProviderConnection, type ProviderTool } from "./provider";
+import type { AttachmentDTO } from "./types";
+import { curatedModelsForProvider, isImageGenerationModel, isVideoGenerationModel, knownModelsForProvider, summarizeProvidersMedia, type MediaKind } from "./media-models";
 import { createPdfBytes, extractPdfText } from "./pdf";
 import { assertFetchableUrl, fetchOutbound, fetchOutboundDetailed, privateOutboundAllowed, signalWithTimeout } from "./url-security";
 
@@ -15,6 +19,18 @@ import { assertFetchableUrl, fetchOutbound, fetchOutboundDetailed, privateOutbou
  */
 
 export const MEDIA_READ_TOOLS: ProviderTool[] = [
+  {
+    name: "list_media_models",
+    description:
+      "Verify which models the user's connected providers offer for image generation, video generation, image analysis (vision), and chat/file writing. Call this yourself before creating images or videos, or analyzing an image, when you are unsure which provider/model supports it — then pass an exact model id from the result to generate_image/generate_video/analyze_image (or omit `model` to auto-select). Read-only; checks each provider's live model catalog (falling back to a verified catalog).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["image", "video", "vision", "all"], description: "Limit the report to one capability; default all" },
+      },
+      additionalProperties: false,
+    },
+  },
   {
     name: "analyze_image",
     description:
@@ -49,14 +65,31 @@ export const MEDIA_MUTATION_TOOLS: ProviderTool[] = [
   {
     name: "generate_image",
     description:
-      "Generate an image with the configured OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made. The provider must support the images API (e.g. gpt-image-1, dall-e-3); chat-only models will return an error.",
+      "Generate an image with an OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Unsure which provider/model supports images? Call list_media_models first; otherwise a capable model is auto-selected (e.g. gpt-image-2.5-flare, agnes-image-2.5-flash).",
     inputSchema: {
       type: "object",
       properties: {
         prompt: { type: "string" },
         path: { type: "string", description: "Destination project path, e.g. assets/hero.png" },
-        model: { type: "string", description: "Image model override, default gpt-image-1" },
+        model: { type: "string", description: "Image model override (auto-selected from your configured providers when omitted)" },
         size: { type: "string", enum: ["1024x1024", "1024x1792", "1792x1024"], description: "Output size, default 1024x1024" },
+      },
+      required: ["prompt"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "generate_video",
+    description:
+      "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes. Unsure which provider/model supports video? Call list_media_models first; otherwise a capable model is auto-selected (e.g. Agnes AI agnes-video-2.5-flash).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string" },
+        path: { type: "string", description: "Destination project path, e.g. assets/clip.mp4" },
+        model: { type: "string", description: "Video model override, e.g. agnes-video-2.5-flash (auto-selected when omitted)" },
+        seconds: { type: "string", enum: ["4", "5", "10"], description: "Clip length in seconds, default 5" },
+        aspect_ratio: { type: "string", enum: ["16:9", "9:16", "1:1", "3:4", "4:3", "21:9"], description: "Aspect ratio, default 16:9" },
       },
       required: ["prompt"],
       additionalProperties: false,
@@ -85,7 +118,7 @@ export const PDF_MUTATION_TOOLS: ProviderTool[] = [
   {
     name: "create_pdf",
     description:
-      "Create a real PDF file in the project from plain text/markdown-ish content (headings from # lines are kept as text lines). Requires approval. To revise an existing PDF, read_pdf it first, then create_pdf a replacement at the same path. ASCII text only — non-ASCII characters are replaced.",
+      "Create a real PDF file in the project from plain text/markdown-ish content (headings from # lines are kept as text lines). To revise an existing PDF, read_pdf it first, then create_pdf a replacement at the same path. ASCII text only — non-ASCII characters are replaced.",
     inputSchema: {
       type: "object",
       properties: {
@@ -99,7 +132,7 @@ export const PDF_MUTATION_TOOLS: ProviderTool[] = [
   },
 ];
 
-export const MEDIA_MUTATING_TOOL_NAMES = new Set(["generate_image", "create_pdf"]);
+export const MEDIA_MUTATING_TOOL_NAMES = new Set(["generate_image", "generate_video", "create_pdf"]);
 
 const MAX_IMAGE_BYTES = 4_000_000;
 const MAX_PDF_BYTES = 20_000_000;
@@ -124,6 +157,10 @@ export function defaultMediaPath(name: string, input: Record<string, unknown>): 
   if (name === "generate_image") {
     const prompt = typeof input.prompt === "string" ? input.prompt : "image";
     return `assets/generated-${slugify(prompt)}.png`;
+  }
+  if (name === "generate_video") {
+    const prompt = typeof input.prompt === "string" ? input.prompt : "video";
+    return `assets/generated-${slugify(prompt)}.mp4`;
   }
   const title = typeof input.title === "string" && input.title.trim() ? input.title : "document";
   return `docs/${slugify(title)}.pdf`;
@@ -171,10 +208,10 @@ function sniffImageMime(bytes: Buffer): string | null {
   return null;
 }
 
-async function fetchBinaryUrl(rawUrl: string, signal: AbortSignal | undefined, kind: "image" | "pdf"): Promise<Buffer> {
+async function fetchBinaryUrl(rawUrl: string, signal: AbortSignal | undefined, kind: "image" | "pdf" | "video"): Promise<Buffer> {
   const url = assertFetchableUrl(rawUrl);
-  const timeout = kind === "image" ? 30_000 : 45_000;
-  const cap = kind === "image" ? MAX_IMAGE_BYTES : MAX_PDF_BYTES;
+  const timeout = kind === "image" ? 30_000 : kind === "video" ? 120_000 : 45_000;
+  const cap = kind === "image" ? MAX_IMAGE_BYTES : kind === "video" ? 2_900_000 : MAX_PDF_BYTES;
   const { signal: combined, cleanup } = signalWithTimeout(signal, timeout);
   try {
     const { response } = await fetchOutboundDetailed(url, { signal: combined, cache: "no-store" }, { maxRedirects: 5 });
@@ -189,6 +226,13 @@ async function fetchBinaryUrl(rawUrl: string, signal: AbortSignal | undefined, k
     }
     if (kind === "pdf" && !contentType.includes("pdf") && bytes.toString("latin1", 0, 5) !== "%PDF-") {
       throw new Error("That URL did not return a PDF.");
+    }
+    if (kind === "video") {
+      const isMp4 = bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+      const isWebm = bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+      if (!contentType.includes("video/") && !isMp4 && !isWebm) {
+        throw new Error("That URL did not return a video.");
+      }
     }
     return bytes;
   } finally {
@@ -232,7 +276,49 @@ async function callVision(connection: ProviderConnection, prompt: string, images
   return reply.text.trim() || "(The vision model returned no text.)";
 }
 
-export type MediaToolContext = { connection: ProviderConnection; signal?: AbortSignal };
+export type MediaToolContext = { connection: ProviderConnection; signal?: AbortSignal; providerId?: string };
+
+/**
+ * list_media_models: let the agent verify, from the live catalogs of every
+ * configured provider, which models can generate images/videos, analyze
+ * images, or write files — so it can pick (or pass) the right model itself.
+ */
+async function runListMediaModels(input: Record<string, unknown>, context: MediaToolContext): Promise<string> {
+  const kindRaw = typeof input.kind === "string" ? input.kind : "all";
+  const kind = (["image", "video", "vision", "all"].includes(kindRaw) ? kindRaw : "all") as MediaKind | "all";
+  const rows = await db.select().from(providers);
+  const summaries = await Promise.all(rows.map(async (row) => {
+    const protocol = row.protocol === "anthropic" ? ("anthropic" as const) : ("openai" as const);
+    let models: string[] = [];
+    let modelsSource: "live" | "catalog" | "unavailable" = "unavailable";
+    try {
+      models = await fetchProviderModels({ protocol, baseUrl: row.baseUrl, apiKey: decryptSecret(row.apiKeyEncrypted) });
+      if (models.length) modelsSource = "live";
+    } catch {
+      models = [];
+    }
+    if (!models.length) {
+      const catalog = [...curatedModelsForProvider("image", row.baseUrl), ...curatedModelsForProvider("video", row.baseUrl)];
+      models = Array.from(new Set([...catalog, row.model].map((m) => m?.trim()).filter(Boolean) as string[]));
+      modelsSource = catalog.length ? "catalog" : "unavailable";
+    } else if (row.model && !models.includes(row.model)) {
+      models = [...models, row.model];
+    }
+    return {
+      name: row.name,
+      protocol,
+      baseUrl: row.baseUrl,
+      chatModel: row.model,
+      isSessionProvider: row.id === context.providerId,
+      models,
+      modelsSource,
+    };
+  }));
+  if (!summaries.length) {
+    return "No providers are configured. Ask the user to add one in Settings — an OpenAI-compatible provider with image/video models (e.g. Agnes AI) enables media generation.";
+  }
+  return summarizeProvidersMedia({ providers: summaries, kind });
+}
 
 export async function executeMediaReadTool(
   projectId: string,
@@ -240,6 +326,9 @@ export async function executeMediaReadTool(
   input: Record<string, unknown>,
   context: MediaToolContext,
 ): Promise<string> {
+  if (name === "list_media_models") {
+    return runListMediaModels(input, context);
+  }
   if (name === "analyze_image" || name === "ocr_image") {
     const image = await resolveImageSource(projectId, input, context.signal);
     if (name === "ocr_image") {
@@ -295,7 +384,11 @@ export async function previewMediaMutation(
   if (name === "generate_image") {
     const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
     if (!prompt) throw new Error("generate_image requires a prompt.");
-    after = `Generate an image (${typeof input.model === "string" && input.model.trim() ? input.model.trim() : "gpt-image-1"}) and save it to ${path}:\n\n${prompt.slice(0, 2000)}`;
+    after = `Generate an image (${typeof input.model === "string" && input.model.trim() ? input.model.trim() : "auto-selected image model"}) and save it to ${path}:\n\n${prompt.slice(0, 2000)}`;
+  } else if (name === "generate_video") {
+    const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+    if (!prompt) throw new Error("generate_video requires a prompt.");
+    after = `Generate a video (${typeof input.model === "string" && input.model.trim() ? input.model.trim() : "auto-selected video model"}) and save it to ${path}:\n\n${prompt.slice(0, 2000)}`;
   } else {
     const content = typeof input.content === "string" ? input.content : "";
     if (!content.trim()) throw new Error("create_pdf requires non-empty content.");
@@ -311,7 +404,8 @@ export async function previewMediaMutation(
   };
 }
 
-async function upsertBinaryFile(projectId: string, path: string, dataB64: string): Promise<void> {
+/** Persist a base64 binary payload as a project file (used for generated images). */
+export async function upsertBinaryFile(projectId: string, path: string, dataB64: string): Promise<void> {
   const content = `base64:${dataB64}`;
   if (content.length > MAX_STORED_BASE64_CHARS) throw new Error("Generated file is too large to store in the project (over ~3 MB encoded).");
   const existing = await oneProjectFile(projectId, path);
@@ -322,13 +416,235 @@ async function upsertBinaryFile(projectId: string, path: string, dataB64: string
   }
 }
 
+export const IMAGE_SIZES = ["1024x1024", "1024x1792", "1792x1024"] as const;
+export type ImageSize = (typeof IMAGE_SIZES)[number];
+
+export type GeneratedImage = { dataB64: string; mime: string; model: string; size: ImageSize };
+
+/** Human-readable name for a generated image attachment (slug from the prompt). */
+export function generatedImageName(prompt: string, mime: string): string {
+  const ext = mime === "image/jpeg" ? "jpg" : mime === "image/gif" ? "gif" : mime === "image/webp" ? "webp" : "png";
+  const slug = prompt
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return `generated-${slug || "image"}.${ext}`;
+}
+
+/** Sniff an image mime type from its leading bytes (providers don't always say); defaults to PNG. */
+export function sniffGeneratedImageMime(bytes: Uint8Array): string {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61
+  ) return "image/gif";
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) return "image/webp";
+  return "image/png";
+}
+
+/** Extract the first image (base64 or URL) from an images-API response. Pure; unit-tested. */
+export function parseImageGenerationResponse(parsed: unknown): { b64_json: string } | { url: string } {
+  const data = parsed !== null && typeof parsed === "object" ? (parsed as { data?: unknown }).data : undefined;
+  const first = Array.isArray(data) ? data[0] : undefined;
+  const record = first !== null && typeof first === "object" ? (first as Record<string, unknown>) : {};
+  if (typeof record.b64_json === "string" && record.b64_json) return { b64_json: record.b64_json };
+  if (typeof record.url === "string" && record.url) return { url: record.url };
+  throw new Error("Image generation returned no image data.");
+}
+
+/**
+ * Call an OpenAI-compatible provider's images endpoint and return the image
+ * as base64 + mime. Shared by the generate_image agent tool and the chat
+ * UI's dedicated "Generate image" action (/api/images/generate).
+ */
+export async function generateProviderImage(
+  connection: ProviderConnection,
+  input: { prompt: string; model?: string; size?: string },
+  signal?: AbortSignal,
+): Promise<GeneratedImage> {
+  if (connection.protocol !== "openai") {
+    throw new Error("Image generation requires an OpenAI-compatible provider (Anthropic Messages API has no image endpoint). Switch the provider or use analyze_image/ocr_image instead.");
+  }
+  const prompt = input.prompt.trim().slice(0, 2000);
+  if (!prompt) throw new Error("generate_image requires a prompt.");
+  const model = input.model && /^[A-Za-z0-9._-]{1,80}$/.test(input.model.trim())
+    ? input.model.trim()
+    : isImageGenerationModel(connection.model)
+      ? connection.model
+      : "gpt-image-2.5-flare";
+  const size = (IMAGE_SIZES as readonly string[]).includes(input.size ?? "") ? (input.size as ImageSize) : "1024x1024";
+  const endpoint = `${connection.baseUrl.replace(/\/+$/, "")}/images/generations`;
+  const { signal: combined, cleanup } = signalWithTimeout(signal, 120_000);
+  let response: Response;
+  try {
+    response = await fetchOutbound(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` },
+      body: JSON.stringify({ model, prompt, size, n: 1 }),
+      signal: combined,
+      cache: "no-store",
+    }, { allowPrivate: privateOutboundAllowed("provider"), label: "Image generation endpoint" });
+  } finally {
+    cleanup();
+  }
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Image generation failed with HTTP ${response.status}: ${text.slice(0, 400)}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error("Image generation returned an unreadable response.");
+  }
+  const result = parseImageGenerationResponse(parsed);
+  if ("b64_json" in result) {
+    const head = Buffer.from(result.b64_json.slice(0, 80), "base64");
+    return { dataB64: result.b64_json, mime: sniffGeneratedImageMime(head), model, size };
+  }
+  const bytes = await fetchBinaryUrl(result.url, signal, "image");
+  return { dataB64: bytes.toString("base64"), mime: sniffGeneratedImageMime(bytes), model, size };
+}
+
+export type GeneratedVideo = { url: string; model: string };
+
+/** Pure: normalize a Videos-API task payload (create-task or poll response). */
+export function parseVideoTask(parsed: unknown): { id: string | null; videoId: string | null; status: string | null; url: string | null; error: string | null } {
+  const record = parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  const str = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+  const errorRaw = record.error;
+  const error =
+    typeof errorRaw === "string"
+      ? errorRaw || null
+      : errorRaw !== null && typeof errorRaw === "object"
+        ? str((errorRaw as Record<string, unknown>).message)
+        : str(record.message);
+  const videoRecord = record.video !== null && typeof record.video === "object" ? (record.video as Record<string, unknown>) : {};
+  return {
+    id: str(record.id) ?? str(record.task_id) ?? str(record.request_id),
+    videoId: str(record.video_id),
+    status: str(record.status),
+    url: str(record.url) ?? str(videoRecord.url),
+    error,
+  };
+}
+
+const VIDEO_POLL_TIMEOUT_MS = 240_000;
+const VIDEO_POLL_INTERVAL_MS = 3_000;
+
+/**
+ * Call an OpenAI-compatible provider's Videos API (e.g. Agnes AI
+ * POST /v1/videos + GET /agnesapi poll, or Sora-style GET /videos/{id})
+ * and wait for the finished clip's URL.
+ */
+export async function generateProviderVideo(
+  connection: ProviderConnection,
+  input: { prompt: string; model?: string; seconds?: string; aspectRatio?: string },
+  signal?: AbortSignal,
+): Promise<GeneratedVideo> {
+  if (connection.protocol !== "openai") {
+    throw new Error("Video generation requires an OpenAI-compatible provider (Anthropic Messages API has no video endpoint).");
+  }
+  const prompt = input.prompt.trim().slice(0, 2000);
+  if (!prompt) throw new Error("generate_video requires a prompt.");
+  const known = knownModelsForProvider("video", connection.baseUrl);
+  const model =
+    input.model && /^[A-Za-z0-9._-]{1,80}$/.test(input.model.trim())
+      ? input.model.trim()
+      : isVideoGenerationModel(connection.model)
+        ? connection.model
+        : known[0];
+  if (!model) {
+    throw new Error("No video generation model is available. Add an OpenAI-compatible provider with a video model (e.g. Agnes AI agnes-video-2.5-flash) in Settings, or pass a model explicitly.");
+  }
+  const seconds = ["4", "5", "10"].includes(input.seconds ?? "") ? (input.seconds as string) : "5";
+  const aspectRatio = ["16:9", "9:16", "1:1", "3:4", "4:3", "21:9"].includes(input.aspectRatio ?? "") ? (input.aspectRatio as string) : "16:9";
+  const base = connection.baseUrl.replace(/\/+$/, "");
+  const isAgnes = /agnes-ai\.com/i.test(base);
+  const isXai = /api\.x\.ai|api\.grok\.com/i.test(base);
+  const headers = { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` };
+
+  const createSignal = signalWithTimeout(signal, 120_000);
+  let createResponse: Response;
+  try {
+    createResponse = await fetchOutbound(isXai ? `${base}/videos/generations` : `${base}/videos`, {
+      method: "POST",
+      headers,
+      body: isXai
+        ? JSON.stringify({ model, prompt, duration: Number(seconds) })
+        : JSON.stringify({ model, prompt, seconds, mode: "text", aspect_ratio: aspectRatio, ...(isAgnes ? { size: "720P" } : {}) }),
+      signal: createSignal.signal,
+      cache: "no-store",
+    }, { allowPrivate: privateOutboundAllowed("provider"), label: "Video generation endpoint" });
+  } finally {
+    createSignal.cleanup();
+  }
+  const createText = await createResponse.text();
+  if (!createResponse.ok) throw new Error(`Video generation failed with HTTP ${createResponse.status}: ${createText.slice(0, 400)}`);
+  let created: ReturnType<typeof parseVideoTask>;
+  try {
+    created = parseVideoTask(JSON.parse(createText) as unknown);
+  } catch {
+    throw new Error("Video generation returned an unreadable response.");
+  }
+  if (created.status === "completed" && created.url) return { url: created.url, model };
+  if (created.status === "failed") throw new Error(created.error ?? "Video generation failed.");
+  const taskId = created.id ?? created.videoId;
+  if (!taskId) throw new Error("Video generation returned no task id to poll.");
+
+  let origin = base;
+  try {
+    origin = new URL(base).origin;
+  } catch {
+    // Keep the raw base; the poll URL below is then best-effort.
+  }
+  const pollUrl = isAgnes
+    ? `${origin}/agnesapi?video_id=${encodeURIComponent(created.videoId ?? taskId)}&model_name=${encodeURIComponent(model)}`
+    : `${base}/videos/${encodeURIComponent(taskId)}`;
+  const deadline = Date.now() + VIDEO_POLL_TIMEOUT_MS;
+  let lastStatus = created.status ?? "unknown";
+  while (Date.now() < deadline) {
+    if (signal?.aborted) throw new Error("Video generation cancelled.");
+    await new Promise((resolve) => setTimeout(resolve, VIDEO_POLL_INTERVAL_MS));
+    if (signal?.aborted) throw new Error("Video generation cancelled.");
+    const poll = signalWithTimeout(signal, 30_000);
+    let pollResponse: Response;
+    try {
+      pollResponse = await fetchOutbound(pollUrl, { headers, signal: poll.signal, cache: "no-store" }, { allowPrivate: privateOutboundAllowed("provider"), label: "Video status endpoint" });
+    } catch {
+      poll.cleanup();
+      continue;
+    }
+    poll.cleanup();
+    if (!pollResponse.ok) continue;
+    let task: ReturnType<typeof parseVideoTask>;
+    try {
+      task = parseVideoTask(JSON.parse(await pollResponse.text()) as unknown);
+    } catch {
+      continue;
+    }
+    lastStatus = task.status ?? lastStatus;
+    if (task.status === "completed") {
+      if (!task.url) throw new Error("Video generation completed without a video URL.");
+      return { url: task.url, model };
+    }
+    if (task.status === "failed") throw new Error(task.error ?? "Video generation failed.");
+  }
+  throw new Error(`Video generation timed out after 4 minutes (last status: ${lastStatus}). The provider may still finish the task; try again later.`);
+}
+
 /** Execute an approved generate_image/create_pdf: calls the provider/filesystem and stores the result. */
 export async function commitMediaMutation(
   projectId: string,
   name: string,
   input: Record<string, unknown>,
   context: MediaToolContext,
-): Promise<string> {
+): Promise<{ text: string; media?: AttachmentDTO }> {
   const path = defaultMediaPath(name, input);
   if (name === "create_pdf") {
     const content = typeof input.content === "string" ? input.content : "";
@@ -336,52 +652,58 @@ export async function commitMediaMutation(
     const title = typeof input.title === "string" ? input.title : "";
     const bytes = createPdfBytes(title, content);
     await upsertBinaryFile(projectId, path, bytes.toString("base64"));
-    return `Created PDF ${path} (${bytes.length} bytes). Open it in the Files tab to preview/download.`;
+    return { text: `Created PDF ${path} (${bytes.length} bytes). Open it in the Files tab to preview/download.` };
   }
   if (name === "generate_image") {
-    const { connection } = context;
-    if (connection.protocol !== "openai") {
-      throw new Error("Image generation requires an OpenAI-compatible provider (Anthropic Messages API has no image endpoint). Switch the provider or use analyze_image/ocr_image instead.");
-    }
     const prompt = typeof input.prompt === "string" ? input.prompt.trim().slice(0, 2000) : "";
     if (!prompt) throw new Error("generate_image requires a prompt.");
-    const model = typeof input.model === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(input.model.trim()) ? input.model.trim() : "gpt-image-1";
-    const size = typeof input.size === "string" && ["1024x1024", "1024x1792", "1792x1024"].includes(input.size) ? input.size : "1024x1024";
-    const endpoint = `${connection.baseUrl.replace(/\/+$/, "")}/images/generations`;
-    const { signal: combined, cleanup } = signalWithTimeout(context.signal, 120_000);
-    let response: Response;
+    const generated = await generateProviderImage(
+      context.connection,
+      {
+        prompt,
+        model: typeof input.model === "string" ? input.model : undefined,
+        size: typeof input.size === "string" ? input.size : undefined,
+      },
+      context.signal,
+    );
+    await upsertBinaryFile(projectId, path, generated.dataB64);
+    return {
+      text: `Generated image saved to ${path} (${generated.model}, ${generated.size}). Shown in chat and in the Files tab.`,
+      media: {
+        name: path.split("/").pop() ?? path,
+        mime: generated.mime,
+        data: generated.dataB64,
+        size: Buffer.from(generated.dataB64, "base64").length,
+      },
+    };
+  }
+  if (name === "generate_video") {
+    const prompt = typeof input.prompt === "string" ? input.prompt.trim().slice(0, 2000) : "";
+    if (!prompt) throw new Error("generate_video requires a prompt.");
+    const generated = await generateProviderVideo(
+      context.connection,
+      {
+        prompt,
+        model: typeof input.model === "string" ? input.model : undefined,
+        seconds: typeof input.seconds === "string" ? input.seconds : undefined,
+        aspectRatio: typeof input.aspect_ratio === "string" ? input.aspect_ratio : undefined,
+      },
+      context.signal,
+    );
+    const fileName = path.split("/").pop() ?? path;
     try {
-      response = await fetchOutbound(endpoint, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` },
-        body: JSON.stringify({ model, prompt, size, n: 1 }),
-        signal: combined,
-        cache: "no-store",
-      }, { allowPrivate: privateOutboundAllowed("provider"), label: "Image generation endpoint" });
-    } finally {
-      cleanup();
-    }
-    const text = await response.text();
-    if (!response.ok) throw new Error(`Image generation failed with HTTP ${response.status}: ${text.slice(0, 400)}`);
-    let parsed: { data?: Array<{ b64_json?: string; url?: string }> };
-    try {
-      parsed = JSON.parse(text) as typeof parsed;
+      const bytes = await fetchBinaryUrl(generated.url, context.signal, "video");
+      await upsertBinaryFile(projectId, path, bytes.toString("base64"));
+      return {
+        text: `Generated video saved to ${path} (${generated.model}). Shown in chat and in the Files tab.`,
+        media: { name: fileName, mime: "video/mp4", data: bytes.toString("base64"), size: bytes.length },
+      };
     } catch {
-      throw new Error("Image generation returned an unreadable response.");
+      return {
+        text: `Generated video (${generated.model}) — too large to store in the project, watch/download it in chat: ${generated.url}`,
+        media: { name: fileName, mime: "video/mp4", data: generated.url, size: 0 },
+      };
     }
-    const first = parsed.data?.[0];
-    if (!first) throw new Error("Image generation returned no image data.");
-    let dataB64: string;
-    if (first.b64_json) {
-      dataB64 = first.b64_json;
-    } else if (first.url) {
-      const bytes = await fetchBinaryUrl(first.url, context.signal, "image");
-      dataB64 = bytes.toString("base64");
-    } else {
-      throw new Error("Image generation returned neither base64 data nor a URL.");
-    }
-    await upsertBinaryFile(projectId, path, dataB64);
-    return `Generated image saved to ${path} (${model}, ${size}). Open it in the Files tab to view/download.`;
   }
   throw new Error(`Unknown media mutation: ${name}`);
 }

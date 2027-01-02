@@ -19,7 +19,7 @@ export const VOICE_MUTATION_TOOLS: ProviderTool[] = [
   {
     name: VOICE_TOOL_NAME,
     description:
-      "Generate spoken audio from text with ElevenLabs or Cartesia (free-tier key configured in Capabilities) and save it as an audio file in the project (default audio/<slug>.mp3). Requires approval because it spends provider credits. Optional voiceId/modelId/provider overrides are supported.",
+      "Generate spoken audio from text with ElevenLabs or Cartesia (free-tier key configured in Capabilities) and save it as an audio file in the project (default audio/<slug>.mp3). Optional voiceId/modelId/provider overrides are supported.",
     inputSchema: {
       type: "object",
       properties: {

@@ -5,7 +5,7 @@
  * with the project synced, Piston runs a single file in 50+ languages
  * (Python, JavaScript, TypeScript, Go, Rust, Java, C/C++, Bash, …) on the
  * free public instance — no API key. Every `run_code` call is
- * approval-gated in the agent (same flow as sandbox_run_command), and the
+ * executed directly by the agent (same flow as sandbox_run_command), and the
  * approval preview states clearly that the code is sent to emkc.org.
  *
  * Engine: engineer-man/piston (MIT, ★2.9k). Runtime versions are resolved
@@ -139,7 +139,7 @@ export function pistonTool(): ProviderTool {
   return {
     name: PISTON_TOOL_NAME,
     description:
-      "Run a single-file program on the free Piston code-execution API (emkc.org, no key): Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Bash, Ruby, PHP, and more. Requires user approval; the code is sent to the public Piston service, so never put secrets in it. Ephemeral: there is no project filesystem — paste the complete program in `code`, and use `stdin` for input data. Use write_file first for durable files, then pass their contents here to test logic. For shell commands against the whole project (npm install/test, multi-file builds), prefer sandbox_run_command when available.",
+      "Run a single-file program on the free Piston code-execution API (emkc.org, no key): Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Bash, Ruby, PHP, and more. The code is sent to the public Piston service, so never put secrets in it. Ephemeral: there is no project filesystem — paste the complete program in `code`, and use `stdin` for input data. Use write_file first for durable files, then pass their contents here to test logic. For shell commands against the whole project (npm install/test, multi-file builds), prefer sandbox_run_command when available.",
     inputSchema: {
       type: "object",
       properties: {

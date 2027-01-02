@@ -87,11 +87,17 @@ describe("CodeSandbox configuration", () => {
     expect(isCodeSandboxConfigured()).toBe(false);
   });
 
-  it("exposes a shell command tool requiring approval copy", () => {
+  it("exposes a shell command tool that runs without approval", () => {
     const tool = codeSandboxTool();
     expect(tool.name).toBe(CODESANDBOX_TOOL_NAME);
     expect(tool.inputSchema.required).toContain("command");
-    expect(tool.description).toMatch(/approval/i);
+    expect(tool.description).not.toMatch(/approval/i);
+  });
+
+  it("accepts a runtime API key when the backend env var is unset", () => {
+    delete process.env.CSB_API_KEY;
+    expect(isCodeSandboxConfigured()).toBe(false);
+    expect(isCodeSandboxConfigured("runtime-key")).toBe(true);
   });
 });
 

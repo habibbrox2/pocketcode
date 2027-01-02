@@ -1,10 +1,11 @@
 "use client";
 
-import { isValidElement, useEffect, useMemo, useRef, useState } from "react";
+import { isValidElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
+  ArrowDown,
   ArrowUp,
   AudioLines,
   Bot,
@@ -15,6 +16,7 @@ import {
   CircleAlert,
   CircleDashed,
   Cpu,
+  Download,
   FileCode2,
   FileUp,
   Files,
@@ -136,10 +138,21 @@ function RichMarkdown({ content, visualizations }: { content: string; visualizat
  * directly (not a wrapper component) so ToolCallGroup can read each card's
  * status/duration props and fold the whole group into one summary line.
  */
-function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, onRetry?: (runId: string) => void) {
+/** Heuristic: in Assistant mode, obvious "make an image of…" messages become image-generation requests. */
+function isImageGenerationRequest(text: string): boolean {
+  return /\b(generate|create|make|draw|paint|design|render)\b[^.\n]{0,60}\b(image|photo|picture|illustration|drawing|artwork|painting)\b/i.test(text)
+    || /\b(an?|the)\s+(image|photo|picture|illustration)\s+(of|showing|with)\b/i.test(text)
+    || /\bdraw\s+(me|a|an|the)\b/i.test(text)
+    || /(ছবি|ইমেজ)\s*(তৈরি|বানাও|বানিয়ে|আঁকো|আঁক|দাও|চাই)/.test(text)
+    || /একটি\s+(সুন্দর\s+)?ছবি\s+আঁক/.test(text);
+}
+
+function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, onRetry?: (runId: string) => void, onOpenImage?: (attachment: AttachmentDTO) => void) {
   const name = message.toolName ?? "unknown_tool";
   const displayStatus = mapToolCallStatus(message.status);
   const startedAt = Date.parse(message.createdAt);
+  const mediaAttachments = (message.attachments ?? []).filter((attachment) => attachment.mime.startsWith("image/") || attachment.mime.startsWith("video/"));
+  const attachmentSrc = (attachment: AttachmentDTO) => (attachment.data.startsWith("http://") || attachment.data.startsWith("https://") ? attachment.data : `data:${attachment.mime};base64,${attachment.data}`);
   return (
     <ToolCallCard
       key={message.id}
@@ -149,6 +162,23 @@ function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, 
       status={displayStatus}
       args={message.toolInput ?? undefined}
       result={displayStatus === "error" ? undefined : (message.toolOutput ?? undefined)}
+      media={mediaAttachments.length ? (
+        <div className="message-attachments tool-attachments">
+          {mediaAttachments.map((attachment, index) => (
+            <figure key={`${attachment.name}-${index}`}>
+              {attachment.mime.startsWith("video/") ? (
+                <video controls playsInline preload="metadata" src={attachmentSrc(attachment)} aria-label={attachment.name} />
+              ) : (
+                <button type="button" className="attachment-open" onClick={() => onOpenImage?.(attachment)} aria-label={`View ${attachment.name} full size`}>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- data-URL generated image; next/image optimization does not apply */}
+                  <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
+                </button>
+              )}
+              <figcaption>{attachment.name}{attachment.size > 0 ? ` · ${Math.round(attachment.size / 1024)} KB` : ""}</figcaption>
+            </figure>
+          ))}
+        </div>
+      ) : undefined}
       error={displayStatus === "error" ? (message.toolOutput ?? "The tool call failed.") : undefined}
       startedAt={Number.isFinite(startedAt) ? startedAt : undefined}
       onRetry={retryRunId && onRetry ? () => onRetry(retryRunId) : undefined}
@@ -246,6 +276,8 @@ export function ChatView({
   onOpenTab,
   hideContextPicker,
   onPreference,
+  onRefresh,
+  onRevert,
 }: {
   session: SessionDTO;
   provider?: ProviderDTO;
@@ -267,6 +299,10 @@ export function ChatView({
   onOpenTab?: (tab: "chat" | "files" | "runs" | "settings") => void;
   /** Hide only the project/context picker (standalone chatbot mode — model + mode controls stay). */
   hideContextPicker?: boolean;
+  /** Quietly reload the workspace (used after direct image generation so the new message/file appears). */
+  onRefresh?: () => void | Promise<unknown>;
+  /** Rewind the conversation to just before a message; resolves false when the revert was rejected. */
+  onRevert?: (message: MessageDTO) => Promise<boolean>;
   onPreference: (values: Partial<AppPreferences>) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState("");
@@ -276,6 +312,18 @@ export function ChatView({
   const usageLoadPendingRef = useRef(true);
   const usageDirtyRef = useRef(false);
   const [attachmentMenu, setAttachmentMenu] = useState(false);
+  const [imageGenOpen, setImageGenOpen] = useState(false);
+  const [imagePrompt, setImagePrompt] = useState("");
+  const [imageSize, setImageSize] = useState<"1024x1024" | "1024x1792" | "1792x1024">("1024x1024");
+  const [imageBusy, setImageBusy] = useState(false);
+  const [imageError, setImageError] = useState("");
+  const [lightbox, setLightbox] = useState<{ src: string; name: string } | null>(null);
+  const [localMessages, setLocalMessages] = useState<MessageDTO[]>([]);
+  const [revertArmedId, setRevertArmedId] = useState<string | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [scrollAway, setScrollAway] = useState(0);
+  const [composerFocusTick, setComposerFocusTick] = useState(0);
+  const [scrollBottomTick, setScrollBottomTick] = useState(0);
   const [model, setModel] = useState(provider?.model ?? session.model ?? "");
   const [models, setModels] = useState<string[]>([]);
   const [openMenu, setOpenMenu] = useState<"model" | "context" | null>(null);
@@ -300,11 +348,88 @@ export function ChatView({
   const dictationBase = useRef("");
   const speech = useSpeechRecognition();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const messages = useMemo(() => session.messages ?? [], [session.messages]);
+  const messages = useMemo(() => {
+    const byId = new Map<string, MessageDTO>();
+    for (const message of session.messages ?? []) byId.set(message.id, message);
+    for (const message of localMessages) {
+      if (message.sessionId === session.id && !byId.has(message.id)) byId.set(message.id, message);
+    }
+    return [...byId.values()].sort((a, b) => a.sequence - b.sequence);
+  }, [session.messages, localMessages, session.id]);
+
+  const mode = selection?.mode ?? "direct";
+  const openImage = useCallback((attachment: AttachmentDTO) => setLightbox({ src: `data:${attachment.mime};base64,${attachment.data}`, name: attachment.name }), []);
+
+  /** Revert: delete this message and everything after it (two-tap confirm). User messages restore their text/attachments into the composer. */
+  const handleRevertMessage = useCallback(async (message: MessageDTO) => {
+    if (!onRevert || busy) return;
+    if (revertArmedId !== message.id) {
+      setRevertArmedId(message.id);
+      notify("Tap Revert again to delete this message and everything after it");
+      return;
+    }
+    setRevertArmedId(null);
+    const reverted = await onRevert(message);
+    if (!reverted) return;
+    if (message.role === "user") {
+      setDraft(message.content);
+      setAttachments(message.attachments ?? []);
+      setComposerFocusTick((tick) => tick + 1);
+    }
+    notify("Conversation reverted");
+    setScrollBottomTick((tick) => tick + 1);
+  }, [onRevert, busy, revertArmedId, notify]);
+
+  /** Retry: failed/cancelled runs resume from saved state; a completed reply is regenerated by reverting to its user prompt and sending it again. */
+  const handleRetryMessage = useCallback(async (message: MessageDTO) => {
+    if (busy || retryingId) return;
+    const run = message.runId ? session.runs?.find((item) => item.id === message.runId) : undefined;
+    if (message.runId && (run?.status === "failed" || run?.status === "cancelled")) {
+      onRetry(message.runId);
+      return;
+    }
+    const index = messages.findIndex((item) => item.id === message.id);
+    const userMessage = [...messages.slice(0, index)].reverse().find((item) => item.role === "user");
+    if (!userMessage) { notify("No earlier user message to retry from", true); return; }
+    if (!onRevert) { notify("Retry is unavailable here", true); return; }
+    setRetryingId(message.id);
+    try {
+      const reverted = await onRevert(userMessage);
+      if (!reverted) return;
+      await onSend(userMessage.content, userMessage.attachments ?? [], mode);
+    } finally {
+      setRetryingId(null);
+    }
+  }, [busy, retryingId, session.runs, messages, onRetry, onRevert, onSend, mode, notify]);
+
+  const generateImage = async () => {
+    const prompt = imagePrompt.trim();
+    if (!prompt || imageBusy) return;
+    setImageBusy(true);
+    setImageError("");
+    try {
+      const result = await parseApiResponse<{ message: MessageDTO }>(await apiFetch("/api/images/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: session.id, prompt, size: imageSize }),
+      }));
+      setLocalMessages((current) => [...current, result.message]);
+      setImagePrompt("");
+      setImageGenOpen(false);
+      notify("Image generated");
+      void onRefresh?.();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Image generation failed";
+      setImageError(detail);
+      notify(detail, true);
+    } finally {
+      setImageBusy(false);
+    }
+  };
   const pending = session.pendingActions ?? [];
   const latestRun = session.runs?.[0];
   const latestAssistant = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
-  const runDurationById = new Map((session.runs ?? []).map((run) => [run.id, run.durationMs]));
+  const runDurationById = useMemo(() => new Map((session.runs ?? []).map((run) => [run.id, run.durationMs])), [session.runs]);
   const runningTool = [...messages].reverse().find((message) => message.role === "tool" && mapToolCallStatus(message.status) === "running");
   const thinkingPhases = ["Thinking", ...(runningTool?.toolName ? [`Running ${runningTool.toolName}`] : []), "Writing response"];
   const chatSuggestions = useMemo(
@@ -336,10 +461,65 @@ export function ChatView({
     return () => { cancelled = true; };
   }, [project.id]);
 
+  const scrollToBottom = (smooth = true) => {
+    setScrollAway(0);
+    const node = scrollRef.current;
+    if (node) node.scrollTo({ top: node.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  };
+
+  const handleMessageScroll = () => {
+    const node = scrollRef.current;
+    if (!node) return;
+    setScrollAway(Math.max(0, node.scrollHeight - node.scrollTop - node.clientHeight));
+  };
+
+  // Follow new messages only while pinned to the bottom (don't yank the
+  // view away while the user is reading history).
   useEffect(() => {
+    if (scrollAway > 160) return;
     const node = scrollRef.current;
     if (node) node.scrollTo({ top: node.scrollHeight, behavior: busy ? "smooth" : "auto" });
-  }, [messages.length, busy, pending.length]);
+  }, [messages.length, busy, pending.length, scrollAway]);
+
+  // Disarm the revert confirmation after a few seconds.
+  useEffect(() => {
+    if (!revertArmedId) return;
+    const timer = window.setTimeout(() => setRevertArmedId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [revertArmedId]);
+
+  // After reverting to a user message, put the cursor back in the composer.
+  useEffect(() => {
+    if (composerFocusTick > 0) promptInput.current?.focus();
+  }, [composerFocusTick]);
+
+  // After a revert, jump back to the (new) bottom of the conversation.
+  useEffect(() => {
+    if (!scrollBottomTick) return;
+    const node = scrollRef.current;
+    if (node) node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
+  }, [scrollBottomTick]);
+
+  // Hardware/Escape back closes chat-local overlays first (capture phase,
+  // before the workspace layer handler sees the event).
+  useEffect(() => {
+    const onBack = (event: Event) => {
+      const consume = () => {
+        // Timestamp guard: window is the event target, so listener order
+        // is not guaranteed; the workspace handler checks this flag.
+        (window as unknown as { __pocketBackHandledAt?: number }).__pocketBackHandledAt = Date.now();
+        event.stopPropagation();
+      };
+      if (lightbox) { setLightbox(null); consume(); }
+      else if (recorderOpen) { setRecorderOpen(false); consume(); }
+      else if (imageGenOpen) { setImageGenOpen(false); consume(); }
+      else if (attachmentMenu) { setAttachmentMenu(false); consume(); }
+      else if (projectPicker) { setProjectPicker(false); consume(); }
+      else if (openMenu) { setOpenMenu(null); consume(); }
+    };
+    window.addEventListener("pocket:back", onBack, true);
+    return () => window.removeEventListener("pocket:back", onBack, true);
+  }, [lightbox, recorderOpen, imageGenOpen, attachmentMenu, projectPicker, openMenu]);
 
   // Auto-grow the prompt box with its content (capped in CSS at 168px,
   // after which it scrolls internally) and collapse back when cleared.
@@ -429,6 +609,13 @@ export function ChatView({
   const submit = () => {
     const clean = draft.trim();
     if (!clean || busy || !provider || pending.length) return;
+    if (mode === "direct" && !attachments.length && isImageGenerationRequest(clean)) {
+      setImagePrompt(clean);
+      setImageGenOpen(true);
+      setDraft("");
+      notify("Image request detected — review the prompt and tap Generate");
+      return;
+    }
     const sentAttachments = attachments;
     setDraft(""); setAttachments([]);
     sendPrompt(clean, sentAttachments);
@@ -506,8 +693,6 @@ export function ChatView({
     onSelectionChange?.({ providerId: provider.id, model: next });
   };
 
-  const mode = selection?.mode ?? "direct";
-
   const jarvisPreset = { rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset];
   /** Jarvis hands-free navigation ("open files", "open voice settings", "open runs", …). */
   const jarvisNavigate = (target: JarvisNavTarget) => {
@@ -567,18 +752,18 @@ export function ChatView({
     });
   };
 
-  const speakText = (content: string) => content.replace(/```[\s\S]*?```/g, " Code block omitted from speech. ").slice(0, 8000);
+  const speakText = useCallback((content: string) => content.replace(/```[\s\S]*?```/g, " Code block omitted from speech. ").slice(0, 8000), []);
 
-  const voicePreset = () => ({ rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset]);
+  const voicePreset = useCallback(() => ({ rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset]), [preferences.voicePreset]);
 
-  const stopSpeakingMessage = async () => {
+  const stopSpeakingMessage = useCallback(async () => {
     await stopDeviceSpeech().catch(() => undefined);
     setSpeaking(false);
     setSpeakingId(null);
-  };
+  }, []);
 
   /** Read one assistant message aloud (wired to the affectUI MessageActions speak button). */
-  const speakMessage = async (message: MessageDTO) => {
+  const speakMessage = useCallback(async (message: MessageDTO) => {
     if (!isDeviceSpeechAvailable()) { notify("Speech synthesis is unavailable on this device.", true); return; }
     if (speakingId === message.id) { await stopSpeakingMessage(); return; }
     await stopDeviceSpeech().catch(() => undefined);
@@ -598,12 +783,12 @@ export function ChatView({
       setSpeaking(false);
       setSpeakingId((current) => (current === message.id ? null : current));
     }
-  };
+  }, [speakingId, preferences, notify, stopSpeakingMessage, voicePreset, speakText]);
 
-  const handleMessageSpeak = (message: MessageDTO, playing: boolean) => {
+  const handleMessageSpeak = useCallback((message: MessageDTO, playing: boolean) => {
     if (playing) void speakMessage(message);
     else if (speakingId === message.id) void stopSpeakingMessage();
-  };
+  }, [speakingId, speakMessage, stopSpeakingMessage]);
 
   const speakLatest = async () => {
     if (speaking) { await stopSpeakingMessage(); return; }
@@ -736,6 +921,59 @@ export function ChatView({
     setProjectPicker(false); setAttachmentMenu(false);
   };
 
+  const messageTimeline = useMemo(() => {
+    const groups: Array<{ kind: "tool" | "msg"; items: MessageDTO[] }> = [];
+  for (const m of messages) {
+    if (m.role === "tool") {
+      const last = groups[groups.length - 1];
+      if (last && last.kind === "tool") last.items.push(m);
+      else groups.push({ kind: "tool", items: [m] });
+    } else {
+      groups.push({ kind: "msg", items: [m] });
+    }
+  }
+  return groups.map((group, gi) => group.kind === "tool" ? (
+    <ToolCallGroup key={`tool-group-${gi}`} className="tool-timeline" defaultOpen={group.items.some((m) => mapToolCallStatus(m.status) !== "success" || (m.attachments ?? []).some((a) => a.mime.startsWith("image/") || a.mime.startsWith("video/")))}>
+      {group.items.map((m) => toolCallCardForMessage(m, toolRetryRunId(m, latestRun), onRetry, openImage))}
+    </ToolCallGroup>
+  ) : (
+    <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`} data-ui-message={group.items[0].role === "assistant" ? "true" : undefined}>
+      <div className="message-avatar">{group.items[0].role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
+      <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : replyLabel}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}>
+              {attachment.mime.startsWith("video/") ? (
+                <video controls playsInline preload="metadata" src={attachment.data.startsWith("http://") || attachment.data.startsWith("https://") ? attachment.data : `data:${attachment.mime};base64,${attachment.data}`} aria-label={attachment.name} />
+              ) : (
+                <>
+                  <button type="button" className="attachment-open" onClick={() => openImage(attachment)} aria-label={`View ${attachment.name} full size`}>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
+                  <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
+                  </button>
+                </>
+              )}
+              <figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}{group.items[0].id === latestAssistant?.id && group.items[0].runId && formatThoughtDuration(runDurationById.get(group.items[0].runId)) ? <div className="thought-line"><ThinkingLoader done size="sm" variant="plain" doneLabel={formatThoughtDuration(runDurationById.get(group.items[0].runId)) ?? undefined} /></div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div>{group.items[0].role === "assistant" ? (
+              <MessageActions
+                text={group.items[0].content}
+                actions={busy ? ["copy", "speak"] : ["copy", "retry", "speak", "revert"]}
+                retrying={retryingId === group.items[0].id}
+                onRetry={() => void handleRetryMessage(group.items[0])}
+                revertArmed={revertArmedId === group.items[0].id}
+                onRevert={() => void handleRevertMessage(group.items[0])}
+                speaking={speakingId === group.items[0].id}
+                onSpeak={(playing) => handleMessageSpeak(group.items[0], playing)}
+              />
+            ) : (
+              <MessageActions
+                text={group.items[0].content}
+                actions={busy ? ["copy"] : ["copy", "revert"]}
+                quiet={false}
+                revertArmed={revertArmedId === group.items[0].id}
+                onRevert={() => void handleRevertMessage(group.items[0])}
+              />
+            )}</div>
+    </article>
+  ));
+  }, [messages, latestRun, onRetry, openImage, latestAssistant, runDurationById, preferences, replyLabel, busy, retryingId, revertArmedId, speakingId, handleMessageSpeak, handleRetryMessage, handleRevertMessage]);
+
   return (
     <div className="chat-view" data-theme="dark">
       <div className={hideContextPicker ? "chat-control-bar chat-control-bar--no-context" : "chat-control-bar"} aria-label="Model, mode and context controls">
@@ -761,7 +999,8 @@ export function ChatView({
           {isContextPickerOpen && <div className="model-picker-menu chat-control-menu context-picker-menu" aria-label="Select context">{(projects?.length ? projects : [project]).map((item) => <button key={item.id} type="button" aria-current={item.id === project.id ? "true" : undefined} aria-label={`Select context ${item.name}`} className={item.id === project.id ? "active" : ""} onClick={async () => { setOpenMenu(null); if (item.id !== project.id) await onSelectContext?.(item.id); }}><span>{item.name}</span>{item.id === project.id && <Check size={14} />}</button>)}</div>}
         </div>)}
       </div>
-      <div className="message-scroll" ref={scrollRef}>
+      <div className="message-scroll-wrap">
+      <div className="message-scroll" ref={scrollRef} onScroll={handleMessageScroll}>
         {!messages.length ? <div className="empty-chat">
           <GridPattern className="empty-grid-pattern" width={34} height={34} strokeDasharray="3 3" />
           <div className="empty-orbit"><Bot size={28} /><span /><span /></div>
@@ -801,39 +1040,31 @@ export function ChatView({
           </div>
         </div> : <div className="message-list">
           <div className="conversation-start"><span />SESSION START · {new Date(session.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}<span /></div>
-          {(() => {
-  const groups: Array<{ kind: "tool" | "msg"; items: MessageDTO[] }> = [];
-  for (const m of messages) {
-    if (m.role === "tool") {
-      const last = groups[groups.length - 1];
-      if (last && last.kind === "tool") last.items.push(m);
-      else groups.push({ kind: "tool", items: [m] });
-    } else {
-      groups.push({ kind: "msg", items: [m] });
-    }
-  }
-  return groups.map((group, gi) => group.kind === "tool" ? (
-    <ToolCallGroup key={`tool-group-${gi}`} className="tool-timeline" defaultOpen={group.items.some((m) => mapToolCallStatus(m.status) !== "success")}>
-      {group.items.map((m) => toolCallCardForMessage(m, toolRetryRunId(m, latestRun), onRetry))}
-    </ToolCallGroup>
-  ) : (
-    <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`} data-ui-message={group.items[0].role === "assistant" ? "true" : undefined}>
-      <div className="message-avatar">{group.items[0].role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
-      <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : replyLabel}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}>
-              {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
-              <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
-              <figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}{group.items[0].id === latestAssistant?.id && group.items[0].runId && formatThoughtDuration(runDurationById.get(group.items[0].runId)) ? <div className="thought-line"><ThinkingLoader done size="sm" variant="plain" doneLabel={formatThoughtDuration(runDurationById.get(group.items[0].runId)) ?? undefined} /></div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div>{group.items[0].role === "assistant" ? <MessageActions text={group.items[0].content} actions={group.items[0].id === latestAssistant?.id && group.items[0].runId ? ["copy", "regenerate", "speak"] : ["copy", "speak"]} regenerating={busy && group.items[0].id === latestAssistant?.id} onRegenerate={group.items[0].runId ? () => onRetry(group.items[0].runId as string) : undefined} speaking={speakingId === group.items[0].id} onSpeak={(playing) => handleMessageSpeak(group.items[0], playing)} /> : null}</div>
-    </article>
-  ));
-})()}
+          {messageTimeline}
           {busy && <div className="agent-working-tlc"><ThinkingLoader phases={thinkingPhases} loop interval={2400} /></div>}
           {!busy && latestRun?.status === "failed" && <div className="run-error"><CircleAlert size={18} /><div><strong>Last run stopped</strong><p>{latestRun.error ?? "The provider ended the run unexpectedly."}</p><button className="button button-ghost small" onClick={() => onRetry(latestRun.id)}><RotateCcw size={14} /> Retry</button></div></div>}
         </div>}
       </div>
+      {scrollAway > 160 && messages.length > 0 && <button type="button" className="scroll-down-button" onClick={() => scrollToBottom()} aria-label="Scroll to latest message"><ArrowDown size={17} /></button>}
+      </div>
       {pending.length ? <ApprovalDock actions={pending} busy={busy} onResolve={onResolve} preferences={preferences} notify={notify} /> : <div className="composer-wrap">
         <div className={`composer ${busy ? "is-busy" : ""}`}>
-          {attachmentMenu && <div className="attachment-menu"><button onClick={() => textInput.current?.click()}><FileUp size={17} /><span>Upload text</span></button><button onClick={() => photoInput.current?.click()}><ImagePlus size={17} /><span>Photos</span></button><button onClick={() => cameraInput.current?.click()}><Camera size={17} /><span>Camera</span></button><button onClick={() => setProjectPicker((value) => !value)}><Files size={17} /><span>Project file</span></button><button onClick={() => { setRecorderOpen(true); setAttachmentMenu(false); }}><Video size={17} /><span>Record video</span></button><button onClick={() => { onOpenScreen("connectors"); setAttachmentMenu(false); }}><Network size={17} /><span>Connectors</span></button><button onClick={() => onPreference({ webSearch: !preferences.webSearch })}><Globe2 size={17} /><span>Web search {preferences.webSearch ? "on" : "off"}</span></button><button onClick={() => onOpenScreen("memory")}><Bot size={17} /><span>Memory</span></button></div>}
+          {attachmentMenu && <div className="attachment-menu"><button onClick={() => textInput.current?.click()}><FileUp size={17} /><span>Upload text</span></button><button onClick={() => photoInput.current?.click()}><ImagePlus size={17} /><span>Photos</span></button><button onClick={() => cameraInput.current?.click()}><Camera size={17} /><span>Camera</span></button><button onClick={() => setProjectPicker((value) => !value)}><Files size={17} /><span>Project file</span></button><button onClick={() => { setImageGenOpen((value) => !value); setAttachmentMenu(false); }}><Sparkles size={17} /><span>Create image</span></button><button onClick={() => { setRecorderOpen(true); setAttachmentMenu(false); }}><Video size={17} /><span>Record video</span></button><button onClick={() => { onOpenScreen("connectors"); setAttachmentMenu(false); }}><Network size={17} /><span>Connectors</span></button><button onClick={() => onPreference({ webSearch: !preferences.webSearch })}><Globe2 size={17} /><span>Web search {preferences.webSearch ? "on" : "off"}</span></button><button onClick={() => onOpenScreen("memory")}><Bot size={17} /><span>Memory</span></button></div>}
           {projectPicker && <div className="attachment-project-picker">{project.files.map((file) => <button key={file.id} onClick={() => insertProjectFile(file.path)}><FileCode2 size={13} />{file.path}<Plus size={12} /></button>)}</div>}
+          {imageGenOpen && <div className="image-gen-panel">
+            <div className="image-gen-head"><Sparkles size={15} /><strong>Create image</strong><button type="button" onClick={() => setImageGenOpen(false)} aria-label="Close image generator"><X size={14} /></button></div>
+            <textarea value={imagePrompt} onChange={(event) => setImagePrompt(event.target.value)} placeholder="Describe the image… e.g. a red fox under neon signs in rainy Tokyo" aria-label="Image prompt" rows={2} maxLength={2000} disabled={imageBusy} />
+            <div className="image-gen-row">
+              <div className="image-gen-sizes" role="group" aria-label="Image size">
+                <button type="button" aria-pressed={imageSize === "1024x1024"} className={imageSize === "1024x1024" ? "active" : ""} onClick={() => setImageSize("1024x1024")}>Square</button>
+                <button type="button" aria-pressed={imageSize === "1024x1792"} className={imageSize === "1024x1792" ? "active" : ""} onClick={() => setImageSize("1024x1792")}>Portrait</button>
+                <button type="button" aria-pressed={imageSize === "1792x1024"} className={imageSize === "1792x1024" ? "active" : ""} onClick={() => setImageSize("1792x1024")}>Wide</button>
+              </div>
+              <button type="button" className="button button-primary small image-gen-go" onClick={generateImage} disabled={imageBusy || !imagePrompt.trim() || busy || !provider}>{imageBusy ? <LoaderCircle className="spin" size={14} /> : <Sparkles size={14} />} {imageBusy ? "Creating…" : "Generate"}</button>
+            </div>
+            {imageError && <p className="image-gen-error" role="alert">{imageError}</p>}
+            <p className="image-gen-note">Uses the connected provider image model (OpenAI-compatible only, e.g. gpt-image-1). The result appears here in chat{project.id ? " and is saved under assets/ in Files" : ""}.</p>
+          </div>}
           {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}>
             {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
             <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
@@ -850,6 +1081,17 @@ export function ChatView({
         </div>
         <p className="composer-disclaimer">{mode === "direct" ? "Assistant mode is plain conversation — no tools, no file changes." : "Mutations always require approval."} Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
       </div>}
+      {lightbox && (
+        <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={`Image viewer: ${lightbox.name}`} onClick={() => setLightbox(null)}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- full-size data-URL image viewer; next/image optimization does not apply */}
+          <img src={lightbox.src} alt={lightbox.name} />
+          <div className="image-lightbox-bar" onClick={(event) => event.stopPropagation()}>
+            <span>{lightbox.name}</span>
+            <a className="image-lightbox-dl" href={lightbox.src} download={lightbox.name} aria-label={`Download ${lightbox.name}`}><Download size={16} /> Download</a>
+            <button type="button" onClick={() => setLightbox(null)} aria-label="Close image viewer"><X size={16} /></button>
+          </div>
+        </div>
+      )}
       <VideoRecorder open={recorderOpen} onClose={() => setRecorderOpen(false)} notify={notify} />
     </div>
   );

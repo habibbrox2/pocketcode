@@ -4,7 +4,7 @@ import { DEFAULT_APP_PREFERENCES, sanitizePreferences } from "@/lib/app-preferen
 // Only pure helpers are exercised here; keep the DB module out of the unit run.
 vi.mock("@/db", () => ({ db: {} }));
 
-import { defaultMediaPath, MEDIA_MUTATING_TOOL_NAMES } from "@/lib/media-tools";
+import { defaultMediaPath, generatedImageName, MEDIA_MUTATING_TOOL_NAMES, MEDIA_READ_TOOLS, parseImageGenerationResponse, parseVideoTask, sniffGeneratedImageMime } from "@/lib/media-tools";
 import { createPdfBytes, extractPdfText } from "@/lib/pdf";
 
 describe("generated PDFs", () => {
@@ -38,7 +38,7 @@ describe("media tool destination paths", () => {
   });
 
   it("registers both mutating media tools", () => {
-    expect([...MEDIA_MUTATING_TOOL_NAMES].sort()).toEqual(["create_pdf", "generate_image"]);
+    expect([...MEDIA_MUTATING_TOOL_NAMES].sort()).toEqual(["create_pdf", "generate_image", "generate_video"]);
   });
 });
 
@@ -60,5 +60,53 @@ describe("new capability preferences", () => {
     expect(next.exaSearch).toBe(true);
     expect(next.imageTools).toBe(true);
     expect(next.pdfTools).toBe(false);
+  });
+});
+
+describe("image generation responses", () => {
+  it("prefers base64 payloads and falls back to URLs", () => {
+    expect(parseImageGenerationResponse({ data: [{ b64_json: "QUJD", url: "https://x/y.png" }] })).toEqual({ b64_json: "QUJD" });
+    expect(parseImageGenerationResponse({ data: [{ url: "https://x/y.png" }] })).toEqual({ url: "https://x/y.png" });
+  });
+
+  it("rejects responses without image data", () => {
+    expect(() => parseImageGenerationResponse({ data: [] })).toThrow("no image data");
+    expect(() => parseImageGenerationResponse(null)).toThrow("no image data");
+    expect(() => parseImageGenerationResponse({ data: [{}] })).toThrow("no image data");
+  });
+
+  it("sniffs common image signatures and defaults to PNG", () => {
+    expect(sniffGeneratedImageMime(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe("image/png");
+    expect(sniffGeneratedImageMime(new Uint8Array([0xff, 0xd8, 0xff]))).toBe("image/jpeg");
+    expect(sniffGeneratedImageMime(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]))).toBe("image/gif");
+    expect(sniffGeneratedImageMime(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]))).toBe("image/webp");
+    expect(sniffGeneratedImageMime(new Uint8Array([1, 2, 3]))).toBe("image/png");
+  });
+
+  it("builds slugified attachment names with the right extension", () => {
+    expect(generatedImageName("A red fox in snow!", "image/png")).toBe("generated-a-red-fox-in-snow.png");
+    expect(generatedImageName("***", "image/jpeg")).toBe("generated-image.jpg");
+    expect(generatedImageName("cat", "image/webp")).toBe("generated-cat.webp");
+  });
+});
+
+describe("video generation paths and tasks", () => {
+  it("slugifies generated video paths", () => {
+    expect(defaultMediaPath("generate_video", { prompt: "A car in neon rain" })).toBe("assets/generated-a-car-in-neon-rain.mp4");
+  });
+
+  it("normalizes create and poll task payloads", () => {
+    expect(parseVideoTask({ id: "task_1", video_id: "vid_1", status: "processing" })).toEqual({
+      id: "task_1", videoId: "vid_1", status: "processing", url: null, error: null,
+    });
+    expect(parseVideoTask({ status: "completed", url: "https://x/v.mp4" }).url).toBe("https://x/v.mp4");
+    expect(parseVideoTask({ status: "failed", error: { message: "boom" } }).error).toBe("boom");
+    expect(parseVideoTask(null).status).toBeNull();
+  });
+});
+
+describe("agent model verification tool", () => {
+  it("registers list_media_models as a read tool the agent can call itself", () => {
+    expect(MEDIA_READ_TOOLS.map((tool) => tool.name)).toContain("list_media_models");
   });
 });

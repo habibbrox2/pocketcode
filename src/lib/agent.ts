@@ -2,7 +2,10 @@ import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { messages, projects, providers, runs, sessions, toolActions } from "@/db/schema";
 import { callProvider, type ChatMode, type ProviderConnection } from "./provider";
-import type { AttachmentDTO } from "./types";
+import type { AttachmentDTO, MessageDTO } from "./types";
+import { messageDTO } from "./records";
+import { isVisionModel, resolveMediaConnection, type MediaKind } from "./media-models";
+import { fetchProviderModels } from "./provider-models";
 import { decryptSecret } from "./secrets";
 import { connectorProviderTools, connectorToolInfo, executeConnectorTool } from "./connectors";
 import { executeExaSearch, executeWebTool, EXA_TOOLS, resolveExaApiKey, WEB_TOOLS } from "./web-tools";
@@ -14,6 +17,8 @@ import {
   PDF_READ_TOOLS,
   commitMediaMutation,
   executeMediaReadTool,
+  generateProviderImage,
+  generatedImageName,
 } from "./media-tools";
 import {
   DATA_TOOLS,
@@ -49,7 +54,6 @@ import {
   executeReadTool,
   HARNESS_TOOLS,
   MUTATING_TOOLS,
-  previewMutation,
 } from "./harness-tools";
 import {
   CODESANDBOX_TOOL_NAME,
@@ -57,13 +61,11 @@ import {
   isCodeSandboxConfigured,
   releaseSandbox,
   runSandboxCommand,
-  sandboxCommandPreview,
 } from "./codesandbox-sandbox";
 import {
   PISTON_TOOL_NAME,
   executePistonRun,
   pistonTool,
-  runCodePreview,
 } from "./piston-runtime";
 
 type RawMessage = Record<string, unknown>;
@@ -105,6 +107,84 @@ function connectionFor(row: typeof providers.$inferSelect): ProviderConnection {
     maxTokens: row.maxTokens,
     temperature: row.temperature,
   };
+}
+
+/**
+ * Resolve a (provider, model) connection able to serve a media kind,
+ * auto-switching away from the session provider when its chat model cannot
+ * (e.g. an Anthropic/text-only session with an Agnes AI provider configured
+ * gets agnes-image-2.5-flash). Returns null when nothing qualifies.
+ */
+async function resolveMedia(kind: MediaKind, preferredProviderId: string | null, explicitModel?: string, signal?: AbortSignal) {
+  const rows = await db.select().from(providers);
+  const candidates = rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    protocol: row.protocol === "anthropic" ? ("anthropic" as const) : ("openai" as const),
+    baseUrl: row.baseUrl,
+    model: row.model,
+    apiKey: decryptSecret(row.apiKeyEncrypted),
+  }));
+  candidates.sort((a, b) => (a.id === preferredProviderId ? -1 : b.id === preferredProviderId ? 1 : 0));
+  return resolveMediaConnection({
+    kind,
+    providers: candidates,
+    fetchModels: (candidate) => fetchProviderModels(candidate),
+    explicitModel,
+    signal,
+  });
+}
+
+/** Vision connection for analyze_image/ocr_image: keeps the run connection when its model can see images, else auto-switches to one that can. */
+async function visionConnection(connection: ProviderConnection, provider: typeof providers.$inferSelect, signal?: AbortSignal): Promise<ProviderConnection> {
+  if (isVisionModel(connection.model)) return connection;
+  const resolved = await resolveMedia("vision", provider.id, undefined, signal);
+  return resolved?.connection ?? connection;
+}
+
+/**
+ * Direct image generation from the chat UI (no agent loop): generates one
+ * image and stores it as an assistant message with the image attached, so it
+ * renders inline in chat. When the session has a project, the image is also
+ * saved as assets/generated-<slug>.<ext> in the Files tab. Throws on failure
+ * (provider errors, SSRF guards); the caller (API route) catches and reports.
+ */
+export async function generateImageMessage(input: {
+  sessionId: string;
+  prompt: string;
+  model?: string;
+  size?: string;
+}): Promise<MessageDTO> {
+  const [session] = await db.select().from(sessions).where(eq(sessions.id, input.sessionId)).limit(1);
+  if (!session) throw new Error("Session not found.");
+  if (!session.providerId) throw new Error("No provider is configured for this session. Add one in Settings first.");
+  const [provider] = await db.select().from(providers).where(eq(providers.id, session.providerId)).limit(1);
+  if (!provider) throw new Error("No provider is configured for this session. Add one in Settings first.");
+  const resolved = await resolveMedia("image", provider.id, input.model);
+  const generated = await generateProviderImage(
+    resolved?.connection ?? connectionFor(provider),
+    { prompt: input.prompt, model: resolved?.model ?? input.model, size: input.size },
+  );
+  const prompt = input.prompt.trim();
+  const attachment: AttachmentDTO = {
+    name: generatedImageName(prompt, generated.mime),
+    mime: generated.mime,
+    data: generated.dataB64,
+    size: Buffer.from(generated.dataB64, "base64").length,
+  };
+  const content = `🖼️ Generated with ${generated.model} via ${resolved?.providerName ?? provider.name} (${generated.size})${session.projectId ? " — saved to assets/ in Files." : ""}`;
+  if (session.projectId) {
+    const { upsertBinaryFile } = await import("./media-tools");
+    await upsertBinaryFile(session.projectId, `assets/${attachment.name}`, generated.dataB64);
+  }
+  const row = await addMessage({
+    sessionId: input.sessionId,
+    role: "assistant",
+    content,
+    attachments: [attachment],
+    status: "complete",
+  });
+  return messageDTO(row);
 }
 
 function safeError(error: unknown, credential = "") {
@@ -215,10 +295,10 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
   const runModeValue = state.mode;
   const directChat = runModeValue === "direct";
   const hasProject = Boolean(session.projectId);
-  const codeSandboxEnabled = !directChat && hasProject && preferences.codeSandbox && isCodeSandboxConfigured();
+  const codeSandboxEnabled = !directChat && hasProject && preferences.codeSandbox && isCodeSandboxConfigured(preferences.codeSandboxApiKey);
   const pistonEnabled = !directChat && preferences.pistonRuntime;
   const sandboxNote = codeSandboxEnabled
-    ? "\n\nCodeSandbox sandbox availability:\n- Use sandbox_run_command to run real shell commands and code in an isolated CodeSandbox VM with the current project files synced. Every command requires explicit user approval.\n- Sandbox-only file changes are ephemeral and do not modify saved project files. Use write_file, patch_file, and delete_file for durable edits."
+    ? "\n\nCodeSandbox sandbox availability:\n- Use sandbox_run_command to run real shell commands and code in an isolated CodeSandbox VM with the current project files synced.\n- Sandbox-only file changes are ephemeral and do not modify saved project files. Use write_file, patch_file, and delete_file for durable edits."
     : "";
   const directNote = directChat
     ? "\n\nAssistant chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web."
@@ -231,7 +311,7 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
     ? customSystemPrompt || DEFAULT_GENERAL_ASSISTANT_SYSTEM_PROMPT
     : session.systemPrompt || DEFAULT_SYSTEM_PROMPT;
   const pistonNote = pistonEnabled
-    ? "\n\nRemote code execution availability:\n- Use run_code to execute single-file programs (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Bash, and more) on the free Piston API. Every run requires explicit user approval, and the code is sent to the public emkc.org service — never put secrets in it.\n- run_code is ephemeral and has no project filesystem: paste the complete program. For whole-project shell commands (npm install/test/dev), use sandbox_run_command when available."
+    ? "\n\nRemote code execution availability:\n- Use run_code to execute single-file programs (Python, JavaScript, TypeScript, Go, Rust, Java, C, C++, Bash, and more) on the free Piston API. The code is sent to the public emkc.org service — never put secrets in it.\n- run_code is ephemeral and has no project filesystem: paste the complete program. For whole-project shell commands (npm install/test/dev), use sandbox_run_command when available."
     : "";
   const projectlessNote = !hasProject && !directChat
     ? "\n\nNo project is open (standalone chat): file tools, data/media file tools, and the CodeSandbox sandbox are unavailable because this session is stored without a project. Answer from the conversation; web, research, public-API tools, and run_code remain available. Suggest creating a project when file access or whole-project builds are needed."
@@ -240,9 +320,11 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
   const remoteTools = !directChat && preferences.networkEgress && preferences.connectorDiscovery ? await connectorProviderTools() : [];
   const webTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? WEB_TOOLS : [];
   const exaTools = !directChat && preferences.networkEgress && preferences.exaSearch && preferences.toolAccess !== "on_demand" && Boolean(resolveExaApiKey(preferences.exaApiKey)) ? EXA_TOOLS : [];
+  const anyOpenaiProvider = provider.protocol === "openai"
+    || (await db.select({ protocol: providers.protocol }).from(providers)).some((row) => row.protocol === "openai");
   const mediaTools = directChat || !hasProject ? [] : [
     ...(preferences.imageTools ? MEDIA_READ_TOOLS : []),
-    ...(preferences.imageTools && provider.protocol === "openai" ? MEDIA_MUTATION_TOOLS : []),
+    ...(preferences.imageTools && anyOpenaiProvider ? MEDIA_MUTATION_TOOLS : []),
     ...(preferences.pdfTools ? [...PDF_READ_TOOLS, ...PDF_MUTATION_TOOLS] : []),
   ];
   const researchTools = !directChat && preferences.networkEgress && preferences.webSearch && preferences.toolAccess !== "on_demand" ? RESEARCH_TOOLS : [];
@@ -359,7 +441,7 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
       });
 
       if (isSandboxCall && !codeSandboxEnabled) {
-        const result = "The CodeSandbox sandbox tool is disabled. Enable it in Capabilities and set CSB_API_KEY on the backend.";
+        const result = "The CodeSandbox sandbox tool is disabled. Enable it in Capabilities and add a CodeSandbox API key there (or set CSB_API_KEY on the backend).";
         await db.update(messages).set({ status: "failed", toolOutput: result }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result, isError: true });
         continue;
@@ -372,15 +454,9 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
         continue;
       }
 
-      if (MUTATING_TOOLS.has(call.name) || remoteNeedsApproval || isSandboxCall || isPistonCall) {
+      if (remoteNeedsApproval) {
         try {
-          const preview = isSandboxCall
-            ? { path: null, diff: sandboxCommandPreview(call.input.command) }
-            : isPistonCall
-              ? { path: null, diff: runCodePreview(call.input) }
-              : remoteNeedsApproval
-              ? { path: null, diff: `Remote MCP mutation: ${call.name}\n${JSON.stringify(call.input, null, 2)}` }
-              : await previewMutation(session.projectId ?? "", call.name, call.input);
+          const preview = { path: null, diff: `Remote MCP mutation: ${call.name}\n${JSON.stringify(call.input, null, 2)}` };
           await db.insert(toolActions).values({
             runId,
             sessionId: session.id,
@@ -405,8 +481,39 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
       }
 
       try {
-        const result = call.name.startsWith("mcp_")
-          ? await executeConnectorTool(call.name, call.input, signal)
+        let directToolMedia: AttachmentDTO | null = null;
+        const result = call.name === CODESANDBOX_TOOL_NAME
+          ? await (async () => {
+              const sandboxResult = await runSandboxCommand(session.projectId ?? "", call.input.command, state.sandboxId, preferences.codeSandboxApiKey);
+              state.sandboxId = sandboxResult.sandboxId;
+              return sandboxResult.output;
+            })()
+          : call.name === PISTON_TOOL_NAME
+            ? await executePistonRun(call.input, signal)
+            : MEDIA_MUTATING_TOOL_NAMES.has(call.name)
+              ? await (async () => {
+                  let mediaConnection = connectionFor(provider);
+                  if (call.name === "generate_image" || call.name === "generate_video") {
+                    const resolved = await resolveMedia(
+                      call.name === "generate_image" ? "image" : "video",
+                      provider.id,
+                      typeof call.input.model === "string" ? call.input.model : undefined,
+                      signal,
+                    );
+                    if (resolved) mediaConnection = resolved.connection;
+                  }
+                  const mediaResult = await commitMediaMutation(session.projectId ?? "", call.name, call.input, { connection: mediaConnection, signal });
+                  directToolMedia = mediaResult.media ?? null;
+                  return mediaResult.text;
+                })()
+              : call.name === VOICE_TOOL_NAME
+                ? await commitVoiceMutation(session.projectId ?? "", call.input, { preferences, signal })
+                : call.name === SQL_TOOL_NAME
+                  ? await commitSqlQuery(call.input, preferences.sqlConnectionString)
+                  : MUTATING_TOOLS.has(call.name)
+                    ? await commitMutation(session.projectId ?? "", call.name, call.input)
+                    : call.name.startsWith("mcp_")
+                      ? await executeConnectorTool(call.name, call.input, signal)
           : call.name === "exa_search"
             ? await executeExaSearch(call.input, signal, preferences.exaApiKey)
             : call.name.startsWith("web_")
@@ -418,9 +525,14 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
                 : DATA_TOOL_NAMES.has(call.name)
                   ? await executeDataReadTool(session.projectId ?? "", call.name, call.input)
                   : MEDIA_READ_TOOL_NAMES.has(call.name)
-                    ? await executeMediaReadTool(session.projectId ?? "", call.name, call.input, { connection, signal })
+                    ? await executeMediaReadTool(session.projectId ?? "", call.name, call.input, { providerId: provider.id,
+                        connection: call.name === "analyze_image" || call.name === "ocr_image"
+                          ? await visionConnection(connection, provider, signal)
+                          : connection,
+                        signal,
+                      })
                     : await executeReadTool(session.projectId ?? "", call.name, call.input);
-        await db.update(messages).set({ status: "complete", toolOutput: result }).where(eq(messages.id, toolMessage.id));
+        await db.update(messages).set({ status: "complete", toolOutput: result, ...(directToolMedia ? { attachments: [directToolMedia] } : {}) }).where(eq(messages.id, toolMessage.id));
         turnResults.push({ callId: call.id, content: result });
       } catch (error) {
         const result = safeError(error);
@@ -573,11 +685,12 @@ export async function resolveRunActions(
     let output = "The user rejected this mutation. No files were changed.";
     let status = "rejected";
     let isError = true;
+    let toolMedia: AttachmentDTO | null = null;
     if (decision === "approved") {
       try {
         output = action.toolName === CODESANDBOX_TOOL_NAME
           ? await (async () => {
-              const result = await runSandboxCommand(session.projectId ?? "", action.input.command, state.sandboxId);
+              const result = await runSandboxCommand(session.projectId ?? "", action.input.command, state.sandboxId, preferences.codeSandboxApiKey);
               state.sandboxId = result.sandboxId;
               return result.output;
             })()
@@ -586,7 +699,21 @@ export async function resolveRunActions(
             : action.toolName.startsWith("mcp_")
             ? await executeConnectorTool(action.toolName, action.input, signal)
             : MEDIA_MUTATING_TOOL_NAMES.has(action.toolName)
-              ? await commitMediaMutation(session.projectId ?? "", action.toolName, action.input, { connection: connectionFor(provider), signal })
+              ? await (async () => {
+                  let mediaConnection = connectionFor(provider);
+                  if (action.toolName === "generate_image" || action.toolName === "generate_video") {
+                    const resolved = await resolveMedia(
+                      action.toolName === "generate_image" ? "image" : "video",
+                      provider.id,
+                      typeof action.input.model === "string" ? action.input.model : undefined,
+                      signal,
+                    );
+                    if (resolved) mediaConnection = resolved.connection;
+                  }
+                  const result = await commitMediaMutation(session.projectId ?? "", action.toolName, action.input, { connection: mediaConnection, signal });
+                  if (result.media) toolMedia = result.media;
+                  return result.text;
+                })()
               : action.toolName === VOICE_TOOL_NAME
                 ? await commitVoiceMutation(session.projectId ?? "", action.input, { preferences, signal })
                 : action.toolName === SQL_TOOL_NAME
@@ -606,7 +733,11 @@ export async function resolveRunActions(
     if (action.messageId) {
       await db
         .update(messages)
-        .set({ status: status === "applied" ? "complete" : status, toolOutput: output })
+        .set({
+          status: status === "applied" ? "complete" : status,
+          toolOutput: output,
+          ...(toolMedia ? { attachments: [toolMedia] } : {}),
+        })
         .where(eq(messages.id, action.messageId));
     }
     results.push({ callId: action.providerCallId, content: output, isError });

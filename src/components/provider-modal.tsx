@@ -42,6 +42,7 @@ const presets: Array<{
 }> = [
   { name: "Anthropic", protocol: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", note: "Native Messages + tool_use", color: "#d97757", icon: Brain },
   { name: "OpenAI", protocol: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini", note: "Chat Completions + functions", color: "#10a37f", icon: Sparkles },
+  { name: "Agnes AI", protocol: "openai", baseUrl: "https://apihub.agnes-ai.com/v1", model: "agnes-2.0-flash", note: "Text, image & video models · media auto-selects agnes-image/video", color: "#e8590c", icon: Sparkles },
   { name: "Google Gemini", protocol: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", note: "Gemini API · generous free tier", color: "#4285f4", icon: Globe2 },
   { name: "OpenRouter", protocol: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4.5", note: "Gateway with many models · free models available", color: "#8b5cf6", icon: Layers },
   { name: "Groq", protocol: "openai", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", note: "Fast hosted inference · generous free tier", color: "#f55036", icon: Zap },
