@@ -66,6 +66,8 @@ jobs:
 
       - name: 🏗️ Build Android Debug APK
         shell: bash
+        env:
+          CSB_API_KEY: ${{ secrets.CSB_API_KEY }}
         run: |
           cd android
           gradle assembleDebug --no-daemon
