@@ -18,6 +18,11 @@ const config: CapacitorConfig = {
     backgroundColor: "#0b0c0e",
   },
   plugins: {
+    // Keep Capacitor's backButton handling enabled: the app registers a
+    // listener (NativeRuntime) and owns back navigation layer-by-layer.
+    App: {
+      disableBackButtonHandler: false,
+    },
     StatusBar: {
       style: "DARK",
       backgroundColor: "#0b0c0e",

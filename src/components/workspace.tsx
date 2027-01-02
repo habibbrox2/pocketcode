@@ -89,10 +89,32 @@ export function Workspace() {
   const project = data?.projects.find((item) => item.id === session?.projectId) ?? data?.projects[0];
   const provider = data?.providers.find((item) => item.id === session?.providerId);
   const activeScreen = screenStack.at(-1) ?? null;
+  // Screen-stack entries are mirrored into History API state so the
+  // browser/desktop back button closes screens too; on native Android the
+  // Capacitor backButton event (dispatched as "pocket:back") drives the
+  // same stack. navDepthRef counts entries this component pushed.
+  const navDepthRef = useRef(0);
+  const lastBackAtRef = useRef(0);
   const openScreen = (screen: MobileScreen, replace = false) => {
-    setScreenStack((current) => replace ? [screen] : [...current, screen]);
+    lastBackAtRef.current = 0;
+    if (replace) {
+      navDepthRef.current = 1;
+      window.history.replaceState({ pocketDepth: 1 }, "");
+      setScreenStack([screen]);
+    } else {
+      const nextLength = screenStack.length + 1;
+      navDepthRef.current = nextLength;
+      window.history.pushState({ pocketDepth: nextLength }, "");
+      setScreenStack([...screenStack, screen]);
+    }
   };
-  const closeScreen = () => setScreenStack((current) => current.slice(0, -1));
+  const closeScreen = () => {
+    setScreenStack((current) => current.slice(0, -1));
+    if (navDepthRef.current > 0) {
+      navDepthRef.current -= 1;
+      window.history.back();
+    }
+  };
 
   const notify = (message: string, error = false) => {
     setToast({ message, error });
@@ -191,7 +213,7 @@ export function Workspace() {
     return () => window.clearInterval(timer);
   }, [busy, session?.id, session?.status, applyWorkspace]);
 
-  const changeTab = (next: Tab) => { if (data?.preferences.haptics) nativeImpact(); setTab(next); };
+  const changeTab = (next: Tab) => { lastBackAtRef.current = 0; if (data?.preferences.haptics) nativeImpact(); setTab(next); };
 
   const send = async (prompt: string, attachments: AttachmentDTO[], mode: "fast" | "reasoning" | "direct" = "direct"): Promise<boolean> => {
     if (!session || !provider) { setProviderOpen(true); return false; }
@@ -262,24 +284,80 @@ export function Workspace() {
     if (session?.id) load(session.id, true);
   }, [session, load]);
 
+  /** Close the topmost UI layer; returns false when nothing is open. Shared by hardware back and Escape. */
+  const closeTopmostLayer = (): boolean => {
+    if (providerOpen) { closeProvider(); return true; }
+    if (standaloneProjectOpen) { setStandaloneProjectOpen(false); return true; }
+    if (providerMenuOpen) { setProviderMenuOpen(false); return true; }
+    if (serverSetupOpen) { setServerSetupOpen(false); return true; }
+    if (navOpen) { setNavOpen(false); return true; }
+    if (activeScreen) { closeScreen(); return true; }
+    return false;
+  };
+
+  const openScreenFromUrl = (rawUrl: string) => {
+    let segment = "";
+    try {
+      const parsed = new URL(rawUrl);
+      segment = parsed.pathname.split("/").filter(Boolean).at(-1) ?? parsed.host;
+    } catch {
+      segment = rawUrl.split("/").filter(Boolean).at(-1) ?? "";
+    }
+    const known: MobileScreen[] = ["dashboard", "more", "projects", "connectors", "connectorBrowse", "capabilities", "voice", "app", "personalize", "memory", "privacy", "sharing", "licenses", "about"];
+    const screen = known.find((item) => item.toLowerCase() === segment.toLowerCase());
+    if (screen) openScreen(screen, true);
+    else if (segment === "chat" || segment === "workspace") { setScreenStack([]); setTab("chat"); }
+  };
+
+  // Unified back system: native hardware/gesture back arrives as
+  // "pocket:back" (NativeRuntime), Escape dispatches the same event, and
+  // browser back arrives via popstate (history-synced screen stack).
+  // Order: chat overlays (capture, ChatView) -> modal/sheet/menu/drawer/
+  // screen layers -> non-chat tab to Chat -> double-back-to-exit (native).
   useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
-    let disposed = false;
-    let removeListener: (() => void) | undefined;
-    App.addListener("backButton", ({ canGoBack }) => {
-      if (locked) { App.exitApp(); return; }
-      if (providerOpen) closeProvider();
-      else if (navOpen) setNavOpen(false);
-      else if (activeScreen) closeScreen();
-      else if (tab !== "chat") setTab("chat");
-      else if (canGoBack) window.history.back();
-      else App.exitApp();
-    }).then((handle) => {
-      if (disposed) void handle.remove();
-      else removeListener = () => { void handle.remove(); };
-    });
-    return () => { disposed = true; removeListener?.(); };
-  }, [closeProvider, providerOpen, navOpen, tab, activeScreen, locked]);
+    const onBack = () => {
+      const handledAt = (window as unknown as { __pocketBackHandledAt?: number }).__pocketBackHandledAt ?? 0;
+      if (Date.now() - handledAt < 500) return;
+      if (locked) { void App.exitApp(); return; }
+      if (closeTopmostLayer()) { lastBackAtRef.current = 0; return; }
+      if (tab !== "chat") { setTab("chat"); lastBackAtRef.current = 0; return; }
+      if (!Capacitor.isNativePlatform()) return;
+      const now = Date.now();
+      if (now - lastBackAtRef.current < 2000) {
+        void App.exitApp();
+      } else {
+        lastBackAtRef.current = now;
+        notify("Press back again to exit");
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      window.dispatchEvent(new CustomEvent("pocket:back"));
+    };
+    const onPopState = (event: PopStateEvent) => {
+      const state = event.state as { pocketDepth?: unknown } | null;
+      const depth = typeof state?.pocketDepth === "number" ? state.pocketDepth : 0;
+      navDepthRef.current = depth;
+      setScreenStack((current) => (depth < current.length ? current.slice(0, depth) : current));
+    };
+    const onOpenUrl = (event: Event) => {
+      const url = (event as CustomEvent<{ url?: string }>).detail?.url;
+      if (url) openScreenFromUrl(url);
+    };
+    window.addEventListener("pocket:back", onBack);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("pocket:open-url", onOpenUrl);
+    return () => {
+      window.removeEventListener("pocket:back", onBack);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("pocket:open-url", onOpenUrl);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- closeTopmostLayer/openScreenFromUrl close over the same navigation state listed here
+  }, [closeProvider, providerOpen, standaloneProjectOpen, providerMenuOpen, serverSetupOpen, navOpen, activeScreen, tab, locked, screenStack]);
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     let remove = () => undefined;
@@ -561,7 +639,7 @@ export function Workspace() {
   const sessionList = <div className="session-list">{data.sessions.map((item) => <div key={item.id} className={`session-item ${item.id === session.id ? "active" : ""}`}><button onClick={() => { load(item.id); setNavOpen(false); setTab("chat"); }}><span className="session-icon"><MessageSquare size={14} /></span><span><strong>{item.title}</strong><small>{item.model || "No provider"} · {new Date(item.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</small></span>{item.status !== "idle" ? <LoaderCircle className="spin" size={13} /> : item.id === session.id ? <ChevronRight size={14} /> : null}</button>{item.id === session.id && data.sessions.length > 1 && <button className="session-delete" onClick={() => removeSession(item.id)} aria-label={`Delete session: ${item.title}`}><Trash2 size={12} /></button>}</div>)}</div>;
 
   const navSessionGroups = groupSessionsByRecency(filterSessions(data.sessions, navQuery));
-  const goToTab = (next: Tab) => { setNavOpen(false); setScreenStack([]); changeTab(next); };
+  const goToTab = (next: Tab) => { setNavOpen(false); setScreenStack([]); navDepthRef.current = 0; window.history.replaceState({ pocketDepth: 0 }, ""); changeTab(next); };
   const goToScreen = (screen: MobileScreen) => { setNavOpen(false); openScreen(screen, true); };
 
   return (

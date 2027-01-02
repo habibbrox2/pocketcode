@@ -414,6 +414,27 @@ export function ChatView({
     if (node) node.scrollTo({ top: node.scrollHeight, behavior: busy ? "smooth" : "auto" });
   }, [messages.length, busy, pending.length]);
 
+  // Hardware/Escape back closes chat-local overlays first (capture phase,
+  // before the workspace layer handler sees the event).
+  useEffect(() => {
+    const onBack = (event: Event) => {
+      const consume = () => {
+        // Timestamp guard: window is the event target, so listener order
+        // is not guaranteed; the workspace handler checks this flag.
+        (window as unknown as { __pocketBackHandledAt?: number }).__pocketBackHandledAt = Date.now();
+        event.stopPropagation();
+      };
+      if (lightbox) { setLightbox(null); consume(); }
+      else if (recorderOpen) { setRecorderOpen(false); consume(); }
+      else if (imageGenOpen) { setImageGenOpen(false); consume(); }
+      else if (attachmentMenu) { setAttachmentMenu(false); consume(); }
+      else if (projectPicker) { setProjectPicker(false); consume(); }
+      else if (openMenu) { setOpenMenu(null); consume(); }
+    };
+    window.addEventListener("pocket:back", onBack, true);
+    return () => window.removeEventListener("pocket:back", onBack, true);
+  }, [lightbox, recorderOpen, imageGenOpen, attachmentMenu, projectPicker, openMenu]);
+
   // Auto-grow the prompt box with its content (capped in CSS at 168px,
   // after which it scrolls internally) and collapse back when cleared.
   // pending.length is a dep so the height resets when the composer
