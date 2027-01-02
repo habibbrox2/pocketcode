@@ -363,7 +363,7 @@ a { color: inherit; text-decoration: none; }
 .composer-model-label { margin-left: auto; flex: 0 1 auto; min-width: 0; max-width: 32vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-family: var(--mono); font-size: 10px; padding-right: 6px; }
 .send-button { flex: none; width: 44px; height: 44px; margin-left: 4px; border: 0; border-radius: 12px; background: var(--accent); color: #17110e; display: grid; place-items: center; cursor: pointer; font-size: 18px; }
 .send-button:disabled { background: #292c2c; color: #63675f; cursor: not-allowed; }
-.composer-disclaimer { text-align: center; color: #6d7268; font-size: 8px; line-height: 1.4; margin: 6px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-disclaimer { text-align: center; color: #6d7268; font-size: 8px; line-height: 1.4; margin: 6px 0 0; }
 /* Chat control bar (Row 2): model picker, mode pill, context picker */
 .provider-picker-wrap { position: relative; flex: 1; min-width: 0; display: flex; }
 .provider-picker-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -393,6 +393,7 @@ a { color: inherit; text-decoration: none; }
 .chat-mode-segmented .ui-segc__track { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: 100%; }
 .chat-mode-segmented .ui-segc__opt { min-width: 0; }
 .chat-mode-segmented .ui-segc__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-mode-segmented .ui-segc { overflow: hidden; border-radius: 12px; }
 .chat-control-bar--no-context .chat-control-model { grid-column: 1 / -1; }
 .chat-control-button { width: 100%; min-height: 44px; border: 1px solid var(--line-strong); border-radius: 12px; background: #151719; color: var(--text); display: flex; align-items: center; gap: 7px; padding: 0 12px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .chat-control-button svg { flex: none; }

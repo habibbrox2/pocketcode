@@ -623,7 +623,7 @@ export function Workspace() {
             </div>
           </div>
         )}
-        {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.message}</div>}
+        {toast && <div className={`app-toast show ${toast.error ? "error" : ""}`} role="status"><span>{toast.message}</span></div>}
       </div>
     );
   }
@@ -649,7 +649,7 @@ export function Workspace() {
         <ShineBorder duration={12} shineColor={["#ff8a61", "#ffd29d"]} />
       </div>
       <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
-      {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.message}</div>}
+      {toast && <div className={`app-toast show ${toast.error ? "error" : ""}`} role="status"><span>{toast.message}</span></div>}
     </div>
   );
   if (!data || !session || !project) return null;
