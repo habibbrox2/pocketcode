@@ -574,3 +574,11 @@ a { color: inherit; text-decoration: none; }
 .file-list button { transition: background .15s ease; }
 .file-list button:active { background: rgba(255,255,255,.05); }
 .dashboard-continue, .workspace-empty-card { position: relative; }
+
+/* Jarvis wake-word status */
+.jarvis-status .jarvis-orb { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px rgba(255,120,73,.8); animation: jarvis-pulse 1.2s ease-in-out infinite; }
+.jarvis-status.jarvis-listening .jarvis-orb { animation-duration: 2.6s; opacity: .65; }
+.jarvis-status.jarvis-awake { border-color: rgba(255,120,73,.55); }
+@keyframes jarvis-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.45); } }
+@media (prefers-reduced-motion: reduce) { .jarvis-status .jarvis-orb { animation: none; } }
+.composer-tools button.jarvis-active { color: var(--accent); background: var(--accent-soft); }

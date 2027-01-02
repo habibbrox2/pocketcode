@@ -36,6 +36,7 @@ export type AppPreferences = {
   speechRate: number;
   voiceApproval: boolean;
   voiceLocked: boolean;
+  jarvisWakeWord: boolean;
   dictationLanguage: string;
   liveTranscript: boolean;
   locationMetadata: boolean;
@@ -84,6 +85,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   speechRate: 1,
   voiceApproval: false,
   voiceLocked: false,
+  jarvisWakeWord: false,
   dictationLanguage: "auto",
   liveTranscript: true,
   locationMetadata: false,
@@ -98,7 +100,7 @@ export function sanitizePreferences(input: Record<string, unknown>, current: App
   const next = { ...current };
   const booleanKeys = [
     "haptics", "fullScreen", "appLock", "connectorDiscovery", "webSearch", "exaSearch", "imageTools", "pdfTools", "inlineVisualizations",
-    "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked", "liveTranscript",
+    "fileTools", "codeSandbox", "networkEgress", "providerRetry", "voiceApproval", "voiceLocked", "jarvisWakeWord", "liveTranscript",
     "locationMetadata", "shareContextHistory", "memoryEnabled", "sensitiveMemory", "dataTools", "searchApiTools", "voiceTools", "sqlTools",
   ] as const;
   for (const key of booleanKeys) if (typeof input[key] === "boolean") next[key] = input[key];
