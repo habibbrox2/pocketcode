@@ -607,6 +607,25 @@ private fun io.ktor.server.routing.Route.apiRoutes(store: LocalStore, engine: Lo
                 }
             }
         }
+        route("/images") {
+            post("/generate") {
+                api(call) {
+                    val body = call.bodyObject()
+                    val sessionId = body.strOrNull("sessionId")?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException("sessionId is required.")
+                    val prompt = body.strOrNull("prompt")?.trim().orEmpty()
+                    if (prompt.isEmpty()) throw IllegalArgumentException("prompt is required.")
+                    if (prompt.length > 2000) throw IllegalArgumentException("prompt is too long (max 2000 characters).")
+                    val message = engine.generateImageMessage(
+                        sessionId = sessionId,
+                        promptRaw = prompt,
+                        modelRaw = body.strOrNull("model"),
+                        sizeRaw = body.strOrNull("size"),
+                    )
+                    buildJsonObject { put("message", message) }
+                }
+            }
+        }
         route("/files") {
             post {
                 api(call) {

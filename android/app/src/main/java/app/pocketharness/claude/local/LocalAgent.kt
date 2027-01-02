@@ -1297,6 +1297,7 @@ class LocalAgentEngine(private val store: LocalStore) {
             var output = "The user rejected this mutation. No files were changed."
             var status = "rejected"
             var isError = true
+            var toolImage: JsonObject? = null
             if (decision == "approved") {
                 try {
                     val toolName = action.str("toolName")
@@ -1311,7 +1312,9 @@ class LocalAgentEngine(private val store: LocalStore) {
                             input = input,
                         )
                     } else if (toolName in MEDIA_MUTATING_TOOL_NAMES) {
-                        commitMediaMutation(session.str("projectId"), toolName, input, store.connection(provider))
+                        val mediaResult = commitMediaMutation(session.str("projectId"), toolName, input, store.connection(provider))
+                        toolImage = mediaResult.second
+                        mediaResult.first
                     } else if (toolName == "text_to_speech") {
                         commitVoiceMutationLocal(session.str("projectId"), input, preferences)
                     } else if (toolName == "sql_query") {
@@ -1336,6 +1339,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                 updateMessage(messageId) { map ->
                     map["status"] = JsonPrimitive(if (status == "applied") "complete" else status)
                     map["toolOutput"] = JsonPrimitive(output)
+                    toolImage?.let { map["attachments"] = JsonArray(listOf(it)) }
                 }
             }
             results.add(buildJsonObject {
@@ -4075,51 +4079,121 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
     }
 
-    private suspend fun commitMediaMutation(projectId: String, name: String, input: JsonObject, connection: LocalProviderConnection): String {
+    private data class LocalGeneratedImage(val dataB64: String, val mime: String, val model: String, val size: String)
+
+    private fun sniffLocalImageMime(bytes: ByteArray): String = when {
+        bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4e.toByte() && bytes[3] == 0x47.toByte() -> "image/png"
+        bytes.size >= 3 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte() -> "image/jpeg"
+        bytes.size >= 6 && bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte() && (bytes[4] == 0x37.toByte() || bytes[4] == 0x39.toByte()) && bytes[5] == 0x61.toByte() -> "image/gif"
+        bytes.size >= 12 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte() -> "image/webp"
+        else -> "image/png"
+    }
+
+    private fun localGeneratedImageName(prompt: String, mime: String): String {
+        val ext = when (mime) {
+            "image/jpeg" -> "jpg"
+            "image/gif" -> "gif"
+            "image/webp" -> "webp"
+            else -> "png"
+        }
+        val slug = prompt.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(40)
+        return "generated-${slug.ifEmpty { "image" }}.$ext"
+    }
+
+    /**
+     * Call an OpenAI-compatible provider's images endpoint and return the
+     * image as base64 + mime. Shared by the generate_image agent tool and
+     * the chat UI's direct "Create image" action (POST /api/images/generate).
+     */
+    private suspend fun generateProviderImage(connection: LocalProviderConnection, promptRaw: String, modelRaw: String?, sizeRaw: String?): LocalGeneratedImage {
+        if (connection.protocol != "openai") {
+            throw IllegalArgumentException("Image generation requires an OpenAI-compatible provider (Anthropic Messages API has no image endpoint). Switch the provider or use analyze_image/ocr_image instead.")
+        }
+        val prompt = promptRaw.trim().take(2000)
+        if (prompt.isEmpty()) throw IllegalArgumentException("generate_image requires a prompt.")
+        val modelCandidate = modelRaw?.trim().orEmpty()
+        val model = if (Regex("^[A-Za-z0-9._-]{1,80}$").matches(modelCandidate)) modelCandidate else "gpt-image-1"
+        val sizeCandidate = sizeRaw?.trim().orEmpty()
+        val size = if (sizeCandidate in setOf("1024x1024", "1024x1792", "1792x1024")) sizeCandidate else "1024x1024"
+        val endpoint = "${connection.baseUrl.trimEnd('/')}/images/generations"
+        val body = buildJsonObject {
+            put("model", JsonPrimitive(model))
+            put("prompt", JsonPrimitive(prompt))
+            put("size", JsonPrimitive(size))
+            put("n", JsonPrimitive(1))
+        }.toString()
+        val (code, text) = httpPostJson(endpoint, body, mapOf("authorization" to "Bearer ${connection.apiKey}"), localImageHttpClient)
+        if (code !in 200..299) throw IllegalStateException("Image generation failed with HTTP $code: ${text.take(400)}")
+        val parsed = try {
+            localJson.parseToJsonElement(text) as? JsonObject
+        } catch (error: Exception) {
+            null
+        } ?: throw IllegalStateException("Image generation returned an unreadable response.")
+        val first = (parsed.arr("data") ?: buildJsonArray {}).firstOrNull() as? JsonObject
+            ?: throw IllegalStateException("Image generation returned no image data.")
+        val b64 = first.strOrNull("b64_json")?.takeIf { it.isNotBlank() }
+        if (b64 != null) {
+            val head = try { Base64.decode(b64.take(120), Base64.DEFAULT) } catch (error: Exception) { ByteArray(0) }
+            return LocalGeneratedImage(b64, sniffLocalImageMime(head), model, size)
+        }
+        val url = first.strOrNull("url")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Image generation returned neither base64 data nor a URL.")
+        val bytes = fetchBinaryBytes(url, "image")
+        return LocalGeneratedImage(Base64.encodeToString(bytes, Base64.NO_WRAP), sniffLocalImageMime(bytes), model, size)
+    }
+
+    /**
+     * Direct image generation from the chat UI (no agent loop): generates one
+     * image and stores it as an assistant message with the image attached, so
+     * it renders inline in chat. When the session has a project, the image is
+     * also saved as assets/generated-<slug>.<ext> in the Files tab.
+     */
+    suspend fun generateImageMessage(sessionId: String, promptRaw: String, modelRaw: String?, sizeRaw: String?): JsonObject {
+        val session = store.get("session", sessionId) ?: throw IllegalArgumentException("Session not found.")
+        val providerId = session.strOrNull("providerId")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("No provider is configured for this session. Add one in Settings first.")
+        val provider = store.get("provider", providerId)
+            ?: throw IllegalArgumentException("No provider is configured for this session. Add one in Settings first.")
+        val prompt = promptRaw.trim().take(2000)
+        if (prompt.isEmpty()) throw IllegalArgumentException("prompt is required.")
+        val generated = generateProviderImage(store.connection(provider), prompt, modelRaw, sizeRaw)
+        val name = localGeneratedImageName(prompt, generated.mime)
+        val attachment = buildJsonObject {
+            put("name", JsonPrimitive(name))
+            put("mime", JsonPrimitive(generated.mime))
+            put("data", JsonPrimitive(generated.dataB64))
+            put("size", JsonPrimitive(Base64.decode(generated.dataB64, Base64.DEFAULT).size))
+        }
+        val projectId = session.strOrNull("projectId")?.takeIf { it.isNotBlank() }
+        val content = "🖼️ Generated with ${generated.model} (${generated.size})" + if (projectId != null) " — saved to assets/ in Files." else ""
+        if (projectId != null) {
+            upsertBinaryFile(projectId, "assets/$name", generated.dataB64)
+        }
+        return addMessage(sessionId, null, "assistant", content = content, attachments = JsonArray(listOf(attachment)))
+    }
+
+    private suspend fun commitMediaMutation(projectId: String, name: String, input: JsonObject, connection: LocalProviderConnection): Pair<String, JsonObject?> {
         val path = defaultMediaPath(name, input)
         if (name == "create_pdf") {
             val content = input.str("content")
             if (content.isBlank()) throw IllegalArgumentException("create_pdf requires non-empty content.")
             val bytes = createLocalPdfBytes(input.str("title"), content)
             upsertBinaryFile(projectId, path, Base64.encodeToString(bytes, Base64.NO_WRAP))
-            return "Created PDF $path (${bytes.size} bytes). Open it in the Files tab to preview/download."
+            return Pair("Created PDF $path (${bytes.size} bytes). Open it in the Files tab to preview/download.", null)
         }
         if (name == "generate_image") {
-            if (connection.protocol != "openai") {
-                throw IllegalArgumentException("Image generation requires an OpenAI-compatible provider (Anthropic Messages API has no image endpoint). Switch the provider or use analyze_image/ocr_image instead.")
-            }
             val prompt = input.str("prompt").trim().take(2000)
             if (prompt.isEmpty()) throw IllegalArgumentException("generate_image requires a prompt.")
-            val modelRaw = input.strOrNull("model")?.trim() ?: ""
-            val model = if (Regex("^[A-Za-z0-9._-]{1,80}$").matches(modelRaw)) modelRaw else "gpt-image-1"
-            val sizeRaw = input.strOrNull("size")?.trim() ?: ""
-            val size = if (sizeRaw in setOf("1024x1024", "1024x1792", "1792x1024")) sizeRaw else "1024x1024"
-            val endpoint = "${connection.baseUrl.trimEnd('/')}/images/generations"
-            val body = buildJsonObject {
-                put("model", JsonPrimitive(model))
-                put("prompt", JsonPrimitive(prompt))
-                put("size", JsonPrimitive(size))
-                put("n", JsonPrimitive(1))
-            }.toString()
-            val (code, text) = httpPostJson(endpoint, body, mapOf("authorization" to "Bearer ${connection.apiKey}"), localImageHttpClient)
-            if (code !in 200..299) throw IllegalStateException("Image generation failed with HTTP $code: ${text.take(400)}")
-            val parsed = try {
-                localJson.parseToJsonElement(text) as? JsonObject
-            } catch (error: Exception) {
-                null
-            } ?: throw IllegalStateException("Image generation returned an unreadable response.")
-            val first = (parsed.arr("data") ?: buildJsonArray {}).firstOrNull() as? JsonObject
-                ?: throw IllegalStateException("Image generation returned no image data.")
-            val b64 = first.strOrNull("b64_json")?.takeIf { it.isNotBlank() }
-            val dataB64 = if (b64 != null) {
-                b64
-            } else {
-                val url = first.strOrNull("url")?.takeIf { it.isNotBlank() }
-                    ?: throw IllegalStateException("Image generation returned neither base64 data nor a URL.")
-                Base64.encodeToString(fetchBinaryBytes(url, "image"), Base64.NO_WRAP)
+            val generated = generateProviderImage(connection, prompt, input.strOrNull("model"), input.strOrNull("size"))
+            upsertBinaryFile(projectId, path, generated.dataB64)
+            val image = buildJsonObject {
+                put("name", JsonPrimitive(path.substringAfterLast('/')))
+                put("mime", JsonPrimitive(generated.mime))
+                put("data", JsonPrimitive(generated.dataB64))
+                put("size", JsonPrimitive(Base64.decode(generated.dataB64, Base64.DEFAULT).size))
             }
-            upsertBinaryFile(projectId, path, dataB64)
-            return "Generated image saved to $path ($model, $size). Open it in the Files tab to view/download."
+            return Pair("Generated image saved to $path (${generated.model}, ${generated.size}). Shown in chat and in the Files tab.", image)
         }
         throw IllegalArgumentException("Unknown media mutation: $name")
     }
