@@ -27,6 +27,11 @@ android {
         versionCode envVersionCode ? envVersionCode.toInteger() : 1
         versionName envVersionName ? envVersionName : "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+          // CodeSandbox API key baked at build time (CI secret or -PcsbApiKey).
+          // Empty for local builds; the runtime Settings field still applies.
+          def csbApiKey = project.hasProperty("csbApiKey") ? project.property("csbApiKey").toString() : (System.getenv("CSB_API_KEY") ?: "")
+          csbApiKey = csbApiKey.replaceAll(/[^A-Za-z0-9_\-.=+/]/, "")
+          buildConfigField "String", "CSB_API_KEY", "\"${csbApiKey}\""
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -46,7 +51,11 @@ android {
         }
     }
 
-    buildTypes {
+    buildFeatures {
+          buildConfig = true
+      }
+  
+      buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
