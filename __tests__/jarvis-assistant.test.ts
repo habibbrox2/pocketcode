@@ -88,3 +88,58 @@ describe("spoken excerpt", () => {
     expect(spoken).toContain("First sentence here.");
   });
 });
+
+import {
+  JARVIS_TAB_TARGETS,
+  jarvisNavLabel,
+  parseJarvisUtterance,
+} from "../src/lib/jarvis-assistant";
+
+describe("Jarvis round-2 improvements", () => {
+  it("stops listening entirely", () => {
+    expect(parseJarvisCommand("stop listening")).toEqual({ kind: "local", intent: "stop-listening", raw: "stop listening" });
+    expect(parseJarvisCommand("turn off jarvis")).toMatchObject({ intent: "stop-listening" });
+    expect(parseJarvisCommand("go to sleep")).toMatchObject({ intent: "stop-listening" });
+  });
+
+  it("navigates to app destinations", () => {
+    expect(parseJarvisCommand("open files")).toMatchObject({ intent: "navigate", target: "files" });
+    expect(parseJarvisCommand("open voice settings")).toMatchObject({ intent: "navigate", target: "voice" });
+    expect(parseJarvisCommand("go to the dashboard")).toMatchObject({ intent: "navigate", target: "dashboard" });
+    expect(parseJarvisCommand("show me run history")).toMatchObject({ intent: "navigate", target: "runs" });
+    expect(parseJarvisCommand("open providers")).toMatchObject({ intent: "navigate", target: "provider" });
+    expect(jarvisNavLabel("voice")).toBe("Voice settings");
+    expect(JARVIS_TAB_TARGETS).toContain("files");
+    expect(JARVIS_TAB_TARGETS).not.toContain("voice");
+  });
+
+  it("repeats, answers identity, thanks and battery", () => {
+    expect(parseJarvisCommand("repeat that")).toMatchObject({ intent: "repeat" });
+    expect(parseJarvisCommand("who are you")).toMatchObject({ intent: "identity" });
+    expect(parseJarvisCommand("what is your name")).toMatchObject({ intent: "identity" });
+    expect(parseJarvisCommand("thanks")).toMatchObject({ intent: "thanks" });
+    expect(parseJarvisCommand("how is the battery")).toMatchObject({ intent: "battery" });
+    expect(localJarvisResponse("repeat", new Date(), { lastSpoken: "Hello there." })).toBe("Hello there.");
+    expect(localJarvisResponse("repeat", new Date())).toContain("haven't said anything");
+    expect(localJarvisResponse("battery", new Date(), { batteryLevel: 82, batteryCharging: true })).toBe("Battery is at 82% and charging.");
+    expect(localJarvisResponse("navigate", new Date(), { target: "files" })).toBe("Opening Files.");
+  });
+
+  it("splits multi-command utterances", () => {
+    const chained = parseJarvisUtterance("what time is it and then tell me a joke");
+    expect(chained).toHaveLength(2);
+    expect(chained[0]).toMatchObject({ intent: "time" });
+    expect(chained[1]).toMatchObject({ intent: "joke" });
+
+    const semicolon = parseJarvisUtterance("open voice settings; what is the date");
+    expect(semicolon).toHaveLength(2);
+    expect(semicolon[0]).toMatchObject({ intent: "navigate", target: "voice" });
+    expect(semicolon[1]).toMatchObject({ intent: "date" });
+  });
+
+  it("keeps chat sentences containing 'and' intact", () => {
+    const commands = parseJarvisUtterance("explain cats and dogs to me");
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatchObject({ kind: "chat", prompt: "explain cats and dogs to me" });
+  });
+});

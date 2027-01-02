@@ -4,24 +4,29 @@
  * Jarvis wake-word assistant hook.
  *
  * Flow (following the OpenUltron / AnaaySampat-jarvis pattern):
- *   listening ("Hey Jarvis") -> awake (capturing the command) ->
- *   instant local answer (time/date/greeting/joke/help/stop) OR
+ *   listening ("Hey Jarvis") -> awake (capturing the command, or a
+ *   follow-up question within seconds of the last reply) -> instant local
+ *   answers (time/date/greeting/joke/help/repeat/battery/navigation) and/or
  *   thinking (command sent to the configured provider via onCommand) ->
- *   speaking the reply aloud -> back to listening.
+ *   speaking the reply aloud -> follow-up window -> wake listening.
  *
- * Recognition pauses while Jarvis speaks (so it never hears itself), and
- * restarts itself after silence while enabled. STOP cancels speech
- * immediately and returns to wake-word listening.
+ * One utterance may chain several commands ("what time is it and then tell
+ * me a joke"): local answers are spoken together, chat parts go to the
+ * provider once. Recognition pauses while Jarvis speaks (so it never hears
+ * itself) and restarts itself after silence while enabled. "Stop" cancels
+ * speech; "stop listening" turns Jarvis off after a goodbye.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSpeechRecognition } from "./use-speech-recognition";
 import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "./device-speech";
 import {
+  JARVIS_TAB_TARGETS,
   detectWakeWord,
   isStopCommand,
   localJarvisResponse,
-  parseJarvisCommand,
+  parseJarvisUtterance,
   spokenExcerpt,
+  type JarvisNavTarget,
 } from "./jarvis-assistant";
 
 export type JarvisState = "off" | "listening" | "awake" | "thinking" | "speaking";
@@ -34,12 +39,23 @@ export type JarvisAssistantOptions = {
   rate: number;
   /** Send a chat command to the provider; resolves false when it was refused. */
   onCommand: (prompt: string) => Promise<boolean>;
+  /** Open an app destination ("open files", "open voice", …); optional. */
+  onNavigate?: (target: JarvisNavTarget) => void;
   notify: (message: string, error?: boolean) => void;
 };
 
 const LISTENING_PROMPT = "Listening for “Hey Jarvis”…";
+const FOLLOWUP_PROMPT = "Ask a follow-up — no wake word needed…";
 const WAKE_TIMEOUT_MS = 9_000;
+const FOLLOWUP_TIMEOUT_MS = 12_000;
 const RESTART_DELAY_MS = 350;
+
+type JarvisActions = {
+  beginListening: () => void;
+  armWakeTimeout: (ms?: number) => void;
+  execute: (raw: string) => Promise<void>;
+  resumeListening: () => void;
+};
 
 export function useJarvisAssistant(options: JarvisAssistantOptions) {
   const { start: startRecognition, stop: stopRecognition, supported, listening } = useSpeechRecognition();
@@ -51,6 +67,7 @@ export function useJarvisAssistant(options: JarvisAssistantOptions) {
   const stateRef = useRef<JarvisState>("off");
   const restartTimer = useRef<number | null>(null);
   const wakeTimer = useRef<number | null>(null);
+  const lastSpokenRef = useRef<string | null>(null);
 
   const setJarvisState = useCallback((next: JarvisState) => {
     stateRef.current = next;
@@ -67,12 +84,7 @@ export function useJarvisAssistant(options: JarvisAssistantOptions) {
     wakeTimer.current = null;
   }, []);
 
-  const actionsRef = useRef<{
-    beginListening: () => void;
-    armWakeTimeout: () => void;
-    execute: (raw: string) => Promise<void>;
-    resumeListening: () => void;
-  }>(null as unknown as { beginListening: () => void; armWakeTimeout: () => void; execute: (raw: string) => Promise<void>; resumeListening: () => void });
+  const actionsRef = useRef<JarvisActions>(null as unknown as JarvisActions);
 
   const stop = () => {
     enabledRef.current = false;
@@ -106,6 +118,8 @@ export function useJarvisAssistant(options: JarvisAssistantOptions) {
           return;
         }
         if (current === "awake") {
+          // Awake covers both the initial capture and the follow-up window,
+          // where no wake word is required.
           const command = (detectWakeWord(text)?.command ?? text).trim();
           if (command) setPreview(command);
           if (final && command) {
@@ -137,17 +151,17 @@ export function useJarvisAssistant(options: JarvisAssistantOptions) {
     });
   }
 
-  function armWakeTimeout() {
+  function armWakeTimeout(ms: number = WAKE_TIMEOUT_MS) {
     clearWakeTimer();
     wakeTimer.current = window.setTimeout(() => {
       if (!enabledRef.current || stateRef.current !== "awake") return;
       setJarvisState("listening");
       setPreview(LISTENING_PROMPT);
-      // Fresh recognition session so the accumulated transcript (which still
-      // contains the wake word) cannot retrigger Jarvis with stale words.
+      // Fresh recognition session so the accumulated transcript (which may
+      // still contain the wake word) cannot retrigger Jarvis with stale words.
       stopRecognition();
       window.setTimeout(() => actionsRef.current.beginListening(), 80);
-    }, WAKE_TIMEOUT_MS);
+    }, ms);
   }
 
   function resumeListening() {
@@ -159,7 +173,19 @@ export function useJarvisAssistant(options: JarvisAssistantOptions) {
     beginListening();
   }
 
-  async function speakAndResume(text: string) {
+  /** After speaking, stay "awake" briefly so a follow-up needs no wake word. */
+  function enterFollowUp() {
+    if (!enabledRef.current) return;
+    clearWakeTimer();
+    clearRestartTimer();
+    setJarvisState("awake");
+    setPreview(FOLLOWUP_PROMPT);
+    beginListening();
+    armWakeTimeout(FOLLOWUP_TIMEOUT_MS);
+  }
+
+  async function speakOnly(text: string) {
+    lastSpokenRef.current = text;
     setJarvisState("speaking");
     setPreview("");
     stopRecognition();
@@ -173,39 +199,97 @@ export function useJarvisAssistant(options: JarvisAssistantOptions) {
     } catch (error) {
       optionsRef.current.notify(error instanceof Error ? error.message : "Speech synthesis failed.", true);
     }
-    if (enabledRef.current) resumeListening();
+  }
+
+  async function speakAndFollowUp(text: string) {
+    await speakOnly(text);
+    if (enabledRef.current) enterFollowUp();
+  }
+
+  async function batteryText(): Promise<string> {
+    try {
+      const getBattery = (navigator as unknown as { getBattery?: () => Promise<{ level: number; charging: boolean }> }).getBattery;
+      if (!getBattery) return localJarvisResponse("battery");
+      const battery = await getBattery.call(navigator);
+      return localJarvisResponse("battery", new Date(), {
+        batteryLevel: Math.round(battery.level * 100),
+        batteryCharging: battery.charging,
+      });
+    } catch {
+      return localJarvisResponse("battery");
+    }
   }
 
   async function execute(raw: string) {
-    const parsed = parseJarvisCommand(raw);
-    if (parsed.kind === "empty") {
+    const commands = parseJarvisUtterance(raw);
+    if (commands.length === 1 && commands[0].kind === "empty") {
       resumeListening();
       return;
     }
-    if (parsed.kind === "local") {
-      if (parsed.intent === "stop") {
-        await stopDeviceSpeech().catch(() => undefined);
-        if (enabledRef.current) resumeListening();
-        return;
-      }
-      await speakAndResume(localJarvisResponse(parsed.intent));
+    if (commands.some((command) => command.kind === "local" && command.intent === "stop-listening")) {
+      await speakOnly(localJarvisResponse("stop-listening"));
+      stop();
       return;
     }
-    clearWakeTimer();
-    setJarvisState("thinking");
-    setPreview(parsed.prompt);
-    stopRecognition();
-    let accepted = false;
-    try {
-      accepted = await optionsRef.current.onCommand(parsed.prompt);
-    } catch {
-      accepted = false;
+    if (commands.some((command) => command.kind === "local" && command.intent === "stop")) {
+      await stopDeviceSpeech().catch(() => undefined);
+      if (enabledRef.current) resumeListening();
+      return;
     }
-    if (!enabledRef.current) return;
-    if (!accepted) {
-      await speakAndResume("Sorry, I couldn't send that. Please check your provider connection, then try again.");
+
+    const answers: string[] = [];
+    const chatPrompts: string[] = [];
+    let navigatedTab = false;
+    for (const command of commands) {
+      if (command.kind === "chat") {
+        chatPrompts.push(command.prompt);
+        continue;
+      }
+      if (command.kind === "empty") continue;
+      if (command.intent === "navigate" && command.target) {
+        optionsRef.current.onNavigate?.(command.target);
+        if (JARVIS_TAB_TARGETS.includes(command.target)) navigatedTab = true;
+        else answers.push(localJarvisResponse("navigate", new Date(), { target: command.target }));
+        continue;
+      }
+      if (command.intent === "battery") {
+        answers.push(await batteryText());
+        continue;
+      }
+      answers.push(localJarvisResponse(command.intent, new Date(), {
+        lastSpoken: lastSpokenRef.current ?? undefined,
+      }));
     }
-    // When accepted, the host calls speakReply() with the assistant's text.
+
+    // Switching workspace tabs unmounts the chat screen (and this hook);
+    // with nothing else to say, there is nothing left to resume here.
+    if (navigatedTab && !answers.length && !chatPrompts.length) return;
+    if (answers.length) {
+      await speakOnly(answers.join(" "));
+      if (!enabledRef.current) return;
+    }
+
+    if (chatPrompts.length) {
+      clearWakeTimer();
+      const prompt = chatPrompts.join(". ");
+      setJarvisState("thinking");
+      setPreview(prompt);
+      stopRecognition();
+      let accepted = false;
+      try {
+        accepted = await optionsRef.current.onCommand(prompt);
+      } catch {
+        accepted = false;
+      }
+      if (!enabledRef.current) return;
+      if (!accepted) {
+        await speakAndFollowUp("Sorry, I couldn't send that. Please check your provider connection, then try again.");
+      }
+      // When accepted, the host calls speakReply() with the assistant's text.
+      return;
+    }
+
+    if (enabledRef.current) enterFollowUp();
   }
 
   // Keep the cross-call action refs pointing at the latest closures.
@@ -242,23 +326,11 @@ export function useJarvisAssistant(options: JarvisAssistantOptions) {
     if (!enabledRef.current || stateRef.current !== "thinking") return false;
     const excerpt = spokenExcerpt(content);
     if (!excerpt) {
-      actionsRef.current.resumeListening();
+      enterFollowUp();
       return true;
     }
-    setJarvisState("speaking");
-    setPreview("");
-    stopRecognition();
-    try {
-      await speakDeviceText({
-        text: excerpt,
-        language: optionsRef.current.voiceLanguage,
-        pitch: optionsRef.current.pitch,
-        rate: optionsRef.current.rate,
-      });
-    } catch (error) {
-      optionsRef.current.notify(error instanceof Error ? error.message : "Speech synthesis failed.", true);
-    }
-    if (enabledRef.current) actionsRef.current.resumeListening();
+    await speakOnly(excerpt);
+    if (enabledRef.current) enterFollowUp();
     return true;
   };
 
@@ -274,8 +346,8 @@ export function useJarvisAssistant(options: JarvisAssistantOptions) {
   return {
     state,
     preview,
-    supported: supported,
-    listening: listening,
+    supported,
+    listening,
     start,
     stop,
     stopSpeaking,

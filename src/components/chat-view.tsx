@@ -44,6 +44,7 @@ import type { AppPreferences } from "@/lib/app-preferences";
 import type { MobileScreen } from "./screen-ui";
 import { useSpeechRecognition } from "@/lib/use-speech-recognition";
 import { useJarvisAssistant } from "@/lib/use-jarvis-assistant";
+import type { JarvisNavTarget } from "@/lib/jarvis-assistant";
 import { isDeviceSpeechAvailable, speakDeviceText, stopDeviceSpeech } from "@/lib/device-speech";
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
 import { assistantLabel } from "@/lib/assistant-label";
@@ -242,6 +243,7 @@ export function ChatView({
   preferences,
   notify,
   onOpenScreen,
+  onOpenTab,
   onPreference,
 }: {
   session: SessionDTO;
@@ -260,6 +262,8 @@ export function ChatView({
   preferences: AppPreferences;
   notify: (message: string, error?: boolean) => void;
   onOpenScreen: (screen: MobileScreen) => void;
+  /** Switch the main workspace tab (chat/files/runs/settings) — used by Jarvis navigation too. */
+  onOpenTab?: (tab: "chat" | "files" | "runs" | "settings") => void;
   onPreference: (values: Partial<AppPreferences>) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState("");
@@ -502,12 +506,39 @@ export function ChatView({
   const mode = selection?.mode ?? "direct";
 
   const jarvisPreset = { rounded: [1, 1], buttery: [.9, .9], airy: [1.15, 1.05], classy: [.82, .92], grounded: [.95, .82] }[preferences.voicePreset];
+  /** Jarvis hands-free navigation ("open files", "open voice settings", "open runs", …). */
+  const jarvisNavigate = (target: JarvisNavTarget) => {
+    if (target === "chat" || target === "files" || target === "runs" || target === "settings") {
+      onOpenTab?.(target);
+      return;
+    }
+    if (target === "provider") {
+      onOpenProvider();
+      return;
+    }
+    if (target === "more") {
+      onOpenScreen("more");
+      return;
+    }
+    if (target === "dashboard") {
+      onOpenScreen("dashboard");
+      return;
+    }
+    if (target === "voice") onOpenScreen("voice");
+    else if (target === "projects") onOpenScreen("projects");
+    else if (target === "personalize") onOpenScreen("personalize");
+    else if (target === "memory") onOpenScreen("memory");
+    else if (target === "privacy") onOpenScreen("privacy");
+    else if (target === "capabilities") onOpenScreen("capabilities");
+  };
+
   const jarvis = useJarvisAssistant({
     language: preferences.dictationLanguage === "auto" ? preferences.voiceLanguage : preferences.dictationLanguage,
     voiceLanguage: preferences.voiceLanguage,
     pitch: jarvisPreset[0],
     rate: jarvisPreset[1] * preferences.speechRate,
     onCommand: jarvisCommand,
+    onNavigate: jarvisNavigate,
     notify,
   });
 

@@ -7,6 +7,21 @@ provider in **Assistant (direct) mode** — this app's default general-chat
 mode — and the reply is read aloud. Saying **“stop”** (or tapping Stop)
 cancels speech immediately and returns to wake-word listening.
 
+## Round 2: follow-ups, chaining, navigation
+
+- **Follow-up window:** for ~12 seconds after Jarvis speaks, just keep
+  talking — no “Hey Jarvis” needed. The status pill shows “Ask a follow-up —
+  no wake word needed…”.
+- **Multi-command utterances:** “what time is it and then tell me a joke”,
+  “open voice settings; what is the date”. A plain “and” only splits when
+  every part is a local command; chat parts merge into one provider prompt.
+- **More instant actions:** “stop listening” / “turn off Jarvis” (turns off
+  after a goodbye), “repeat that”, “who are you”, “thanks”, “how is the
+  battery”, and navigation — “open files”, “open runs”, “open voice
+  settings”, “go to the dashboard”, “open providers”, “open memory”. Tab
+  switches (files/runs/settings) unmount the chat screen, so Jarvis pauses
+  there; reopen chat and tap the Sparkles button to restart it.
+
 ## Enable it
 
 1. **More → Voice and dictation → Jarvis assistant**: turn on
