@@ -15,6 +15,7 @@ import {
   CircleAlert,
   CircleDashed,
   Cpu,
+  Download,
   FileCode2,
   FileUp,
   Files,
@@ -136,10 +137,11 @@ function RichMarkdown({ content, visualizations }: { content: string; visualizat
  * directly (not a wrapper component) so ToolCallGroup can read each card's
  * status/duration props and fold the whole group into one summary line.
  */
-function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, onRetry?: (runId: string) => void) {
+function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, onRetry?: (runId: string) => void, onOpenImage?: (attachment: AttachmentDTO) => void) {
   const name = message.toolName ?? "unknown_tool";
   const displayStatus = mapToolCallStatus(message.status);
   const startedAt = Date.parse(message.createdAt);
+  const images = (message.attachments ?? []).filter((attachment) => attachment.mime.startsWith("image/"));
   return (
     <ToolCallCard
       key={message.id}
@@ -149,6 +151,19 @@ function toolCallCardForMessage(message: MessageDTO, retryRunId: string | null, 
       status={displayStatus}
       args={message.toolInput ?? undefined}
       result={displayStatus === "error" ? undefined : (message.toolOutput ?? undefined)}
+      media={images.length ? (
+        <div className="message-attachments tool-attachments">
+          {images.map((attachment, index) => (
+            <figure key={`${attachment.name}-${index}`}>
+              <button type="button" className="attachment-open" onClick={() => onOpenImage?.(attachment)} aria-label={`View ${attachment.name} full size`}>
+                {/* eslint-disable-next-line @next/next/no-img-element -- data-URL generated image; next/image optimization does not apply */}
+                <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
+              </button>
+              <figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption>
+            </figure>
+          ))}
+        </div>
+      ) : undefined}
       error={displayStatus === "error" ? (message.toolOutput ?? "The tool call failed.") : undefined}
       startedAt={Number.isFinite(startedAt) ? startedAt : undefined}
       onRetry={retryRunId && onRetry ? () => onRetry(retryRunId) : undefined}
@@ -246,6 +261,7 @@ export function ChatView({
   onOpenTab,
   hideContextPicker,
   onPreference,
+  onRefresh,
 }: {
   session: SessionDTO;
   provider?: ProviderDTO;
@@ -267,6 +283,8 @@ export function ChatView({
   onOpenTab?: (tab: "chat" | "files" | "runs" | "settings") => void;
   /** Hide only the project/context picker (standalone chatbot mode — model + mode controls stay). */
   hideContextPicker?: boolean;
+  /** Quietly reload the workspace (used after direct image generation so the new message/file appears). */
+  onRefresh?: () => void | Promise<unknown>;
   onPreference: (values: Partial<AppPreferences>) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState("");
@@ -276,6 +294,13 @@ export function ChatView({
   const usageLoadPendingRef = useRef(true);
   const usageDirtyRef = useRef(false);
   const [attachmentMenu, setAttachmentMenu] = useState(false);
+  const [imageGenOpen, setImageGenOpen] = useState(false);
+  const [imagePrompt, setImagePrompt] = useState("");
+  const [imageSize, setImageSize] = useState<"1024x1024" | "1024x1792" | "1792x1024">("1024x1024");
+  const [imageBusy, setImageBusy] = useState(false);
+  const [imageError, setImageError] = useState("");
+  const [lightbox, setLightbox] = useState<{ src: string; name: string } | null>(null);
+  const [localMessages, setLocalMessages] = useState<MessageDTO[]>([]);
   const [model, setModel] = useState(provider?.model ?? session.model ?? "");
   const [models, setModels] = useState<string[]>([]);
   const [openMenu, setOpenMenu] = useState<"model" | "context" | null>(null);
@@ -300,7 +325,41 @@ export function ChatView({
   const dictationBase = useRef("");
   const speech = useSpeechRecognition();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const messages = useMemo(() => session.messages ?? [], [session.messages]);
+  const messages = useMemo(() => {
+    const byId = new Map<string, MessageDTO>();
+    for (const message of session.messages ?? []) byId.set(message.id, message);
+    for (const message of localMessages) {
+      if (message.sessionId === session.id && !byId.has(message.id)) byId.set(message.id, message);
+    }
+    return [...byId.values()].sort((a, b) => a.sequence - b.sequence);
+  }, [session.messages, localMessages, session.id]);
+
+  const openImage = (attachment: AttachmentDTO) => setLightbox({ src: `data:${attachment.mime};base64,${attachment.data}`, name: attachment.name });
+
+  const generateImage = async () => {
+    const prompt = imagePrompt.trim();
+    if (!prompt || imageBusy) return;
+    setImageBusy(true);
+    setImageError("");
+    try {
+      const result = await parseApiResponse<{ message: MessageDTO }>(await apiFetch("/api/images/generate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: session.id, prompt, size: imageSize }),
+      }));
+      setLocalMessages((current) => [...current, result.message]);
+      setImagePrompt("");
+      setImageGenOpen(false);
+      notify("Image generated");
+      void onRefresh?.();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Image generation failed";
+      setImageError(detail);
+      notify(detail, true);
+    } finally {
+      setImageBusy(false);
+    }
+  };
   const pending = session.pendingActions ?? [];
   const latestRun = session.runs?.[0];
   const latestAssistant = [...messages].reverse().find((message) => message.role === "assistant" && message.content);
@@ -813,15 +872,17 @@ export function ChatView({
     }
   }
   return groups.map((group, gi) => group.kind === "tool" ? (
-    <ToolCallGroup key={`tool-group-${gi}`} className="tool-timeline" defaultOpen={group.items.some((m) => mapToolCallStatus(m.status) !== "success")}>
-      {group.items.map((m) => toolCallCardForMessage(m, toolRetryRunId(m, latestRun), onRetry))}
+    <ToolCallGroup key={`tool-group-${gi}`} className="tool-timeline" defaultOpen={group.items.some((m) => mapToolCallStatus(m.status) !== "success" || (m.attachments ?? []).some((a) => a.mime.startsWith("image/")))}>
+      {group.items.map((m) => toolCallCardForMessage(m, toolRetryRunId(m, latestRun), onRetry, openImage))}
     </ToolCallGroup>
   ) : (
     <article key={group.items[0].id} className={`chat-message ${group.items[0].role}`} data-ui-message={group.items[0].role === "assistant" ? "true" : undefined}>
       <div className="message-avatar">{group.items[0].role === "user" ? <User size={15} /> : <Bot size={15} />}</div>
       <div className="message-body"><div className="message-meta"><strong>{group.items[0].role === "user" ? "You" : replyLabel}</strong><time>{new Date(group.items[0].createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>{group.items[0].attachments?.length ? <div className="message-attachments">{group.items[0].attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}>
+              <button type="button" className="attachment-open" onClick={() => openImage(attachment)} aria-label={`View ${attachment.name} full size`}>
               {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
               <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
+              </button>
               <figcaption>{attachment.name} · {Math.round(attachment.size / 1024)} KB</figcaption></figure>)}</div> : null}{group.items[0].id === latestAssistant?.id && group.items[0].runId && formatThoughtDuration(runDurationById.get(group.items[0].runId)) ? <div className="thought-line"><ThinkingLoader done size="sm" variant="plain" doneLabel={formatThoughtDuration(runDurationById.get(group.items[0].runId)) ?? undefined} /></div> : null}<div className="markdown"><RichMarkdown content={group.items[0].content} visualizations={preferences.inlineVisualizations} /></div>{group.items[0].role === "assistant" ? <MessageActions text={group.items[0].content} actions={group.items[0].id === latestAssistant?.id && group.items[0].runId ? ["copy", "regenerate", "speak"] : ["copy", "speak"]} regenerating={busy && group.items[0].id === latestAssistant?.id} onRegenerate={group.items[0].runId ? () => onRetry(group.items[0].runId as string) : undefined} speaking={speakingId === group.items[0].id} onSpeak={(playing) => handleMessageSpeak(group.items[0], playing)} /> : null}</div>
     </article>
   ));
@@ -832,8 +893,22 @@ export function ChatView({
       </div>
       {pending.length ? <ApprovalDock actions={pending} busy={busy} onResolve={onResolve} preferences={preferences} notify={notify} /> : <div className="composer-wrap">
         <div className={`composer ${busy ? "is-busy" : ""}`}>
-          {attachmentMenu && <div className="attachment-menu"><button onClick={() => textInput.current?.click()}><FileUp size={17} /><span>Upload text</span></button><button onClick={() => photoInput.current?.click()}><ImagePlus size={17} /><span>Photos</span></button><button onClick={() => cameraInput.current?.click()}><Camera size={17} /><span>Camera</span></button><button onClick={() => setProjectPicker((value) => !value)}><Files size={17} /><span>Project file</span></button><button onClick={() => { setRecorderOpen(true); setAttachmentMenu(false); }}><Video size={17} /><span>Record video</span></button><button onClick={() => { onOpenScreen("connectors"); setAttachmentMenu(false); }}><Network size={17} /><span>Connectors</span></button><button onClick={() => onPreference({ webSearch: !preferences.webSearch })}><Globe2 size={17} /><span>Web search {preferences.webSearch ? "on" : "off"}</span></button><button onClick={() => onOpenScreen("memory")}><Bot size={17} /><span>Memory</span></button></div>}
+          {attachmentMenu && <div className="attachment-menu"><button onClick={() => textInput.current?.click()}><FileUp size={17} /><span>Upload text</span></button><button onClick={() => photoInput.current?.click()}><ImagePlus size={17} /><span>Photos</span></button><button onClick={() => cameraInput.current?.click()}><Camera size={17} /><span>Camera</span></button><button onClick={() => setProjectPicker((value) => !value)}><Files size={17} /><span>Project file</span></button><button onClick={() => { setImageGenOpen((value) => !value); setAttachmentMenu(false); }}><Sparkles size={17} /><span>Create image</span></button><button onClick={() => { setRecorderOpen(true); setAttachmentMenu(false); }}><Video size={17} /><span>Record video</span></button><button onClick={() => { onOpenScreen("connectors"); setAttachmentMenu(false); }}><Network size={17} /><span>Connectors</span></button><button onClick={() => onPreference({ webSearch: !preferences.webSearch })}><Globe2 size={17} /><span>Web search {preferences.webSearch ? "on" : "off"}</span></button><button onClick={() => onOpenScreen("memory")}><Bot size={17} /><span>Memory</span></button></div>}
           {projectPicker && <div className="attachment-project-picker">{project.files.map((file) => <button key={file.id} onClick={() => insertProjectFile(file.path)}><FileCode2 size={13} />{file.path}<Plus size={12} /></button>)}</div>}
+          {imageGenOpen && <div className="image-gen-panel">
+            <div className="image-gen-head"><Sparkles size={15} /><strong>Create image</strong><button type="button" onClick={() => setImageGenOpen(false)} aria-label="Close image generator"><X size={14} /></button></div>
+            <textarea value={imagePrompt} onChange={(event) => setImagePrompt(event.target.value)} placeholder="Describe the image… e.g. a red fox under neon signs in rainy Tokyo" aria-label="Image prompt" rows={2} maxLength={2000} disabled={imageBusy} />
+            <div className="image-gen-row">
+              <div className="image-gen-sizes" role="group" aria-label="Image size">
+                <button type="button" aria-pressed={imageSize === "1024x1024"} className={imageSize === "1024x1024" ? "active" : ""} onClick={() => setImageSize("1024x1024")}>Square</button>
+                <button type="button" aria-pressed={imageSize === "1024x1792"} className={imageSize === "1024x1792" ? "active" : ""} onClick={() => setImageSize("1024x1792")}>Portrait</button>
+                <button type="button" aria-pressed={imageSize === "1792x1024"} className={imageSize === "1792x1024" ? "active" : ""} onClick={() => setImageSize("1792x1024")}>Wide</button>
+              </div>
+              <button type="button" className="button button-primary small image-gen-go" onClick={generateImage} disabled={imageBusy || !imagePrompt.trim() || busy || !provider}>{imageBusy ? <LoaderCircle className="spin" size={14} /> : <Sparkles size={14} />} {imageBusy ? "Creating…" : "Generate"}</button>
+            </div>
+            {imageError && <p className="image-gen-error" role="alert">{imageError}</p>}
+            <p className="image-gen-note">Uses the connected provider image model (OpenAI-compatible only, e.g. gpt-image-1). The result appears here in chat{project.id ? " and is saved under assets/ in Files" : ""}.</p>
+          </div>}
           {attachments.length > 0 && <div className="composer-attachments">{attachments.map((attachment, index) => <figure key={`${attachment.name}-${index}`}>
             {/* eslint-disable-next-line @next/next/no-img-element -- data-URL attachment thumbnails; next/image optimization does not apply */}
             <img src={`data:${attachment.mime};base64,${attachment.data}`} alt={attachment.name} />
@@ -850,6 +925,17 @@ export function ChatView({
         </div>
         <p className="composer-disclaimer">{mode === "direct" ? "Assistant mode is plain conversation — no tools, no file changes." : "Mutations always require approval."} Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
       </div>}
+      {lightbox && (
+        <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={`Image viewer: ${lightbox.name}`} onClick={() => setLightbox(null)}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- full-size data-URL image viewer; next/image optimization does not apply */}
+          <img src={lightbox.src} alt={lightbox.name} />
+          <div className="image-lightbox-bar" onClick={(event) => event.stopPropagation()}>
+            <span>{lightbox.name}</span>
+            <a className="image-lightbox-dl" href={lightbox.src} download={lightbox.name} aria-label={`Download ${lightbox.name}`}><Download size={16} /> Download</a>
+            <button type="button" onClick={() => setLightbox(null)} aria-label="Close image viewer"><X size={16} /></button>
+          </div>
+        </div>
+      )}
       <VideoRecorder open={recorderOpen} onClose={() => setRecorderOpen(false)} notify={notify} />
     </div>
   );

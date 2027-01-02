@@ -2,7 +2,8 @@ import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { messages, projects, providers, runs, sessions, toolActions } from "@/db/schema";
 import { callProvider, type ChatMode, type ProviderConnection } from "./provider";
-import type { AttachmentDTO } from "./types";
+import type { AttachmentDTO, MessageDTO } from "./types";
+import { messageDTO } from "./records";
 import { decryptSecret } from "./secrets";
 import { connectorProviderTools, connectorToolInfo, executeConnectorTool } from "./connectors";
 import { executeExaSearch, executeWebTool, EXA_TOOLS, resolveExaApiKey, WEB_TOOLS } from "./web-tools";
@@ -14,6 +15,8 @@ import {
   PDF_READ_TOOLS,
   commitMediaMutation,
   executeMediaReadTool,
+  generateProviderImage,
+  generatedImageName,
 } from "./media-tools";
 import {
   DATA_TOOLS,
@@ -105,6 +108,47 @@ function connectionFor(row: typeof providers.$inferSelect): ProviderConnection {
     maxTokens: row.maxTokens,
     temperature: row.temperature,
   };
+}
+
+/**
+ * Direct image generation from the chat UI (no agent loop): generates one
+ * image and stores it as an assistant message with the image attached, so it
+ * renders inline in chat. When the session has a project, the image is also
+ * saved as assets/generated-<slug>.<ext> in the Files tab. Throws on failure
+ * (provider errors, SSRF guards); the caller (API route) catches and reports.
+ */
+export async function generateImageMessage(input: {
+  sessionId: string;
+  prompt: string;
+  model?: string;
+  size?: string;
+}): Promise<MessageDTO> {
+  const [session] = await db.select().from(sessions).where(eq(sessions.id, input.sessionId)).limit(1);
+  if (!session) throw new Error("Session not found.");
+  if (!session.providerId) throw new Error("No provider is configured for this session. Add one in Settings first.");
+  const [provider] = await db.select().from(providers).where(eq(providers.id, session.providerId)).limit(1);
+  if (!provider) throw new Error("No provider is configured for this session. Add one in Settings first.");
+  const generated = await generateProviderImage(connectionFor(provider), input);
+  const prompt = input.prompt.trim();
+  const attachment: AttachmentDTO = {
+    name: generatedImageName(prompt, generated.mime),
+    mime: generated.mime,
+    data: generated.dataB64,
+    size: Buffer.from(generated.dataB64, "base64").length,
+  };
+  const content = `🖼️ Generated with ${generated.model} (${generated.size})${session.projectId ? " — saved to assets/ in Files." : ""}`;
+  if (session.projectId) {
+    const { upsertBinaryFile } = await import("./media-tools");
+    await upsertBinaryFile(session.projectId, `assets/${attachment.name}`, generated.dataB64);
+  }
+  const row = await addMessage({
+    sessionId: input.sessionId,
+    role: "assistant",
+    content,
+    attachments: [attachment],
+    status: "complete",
+  });
+  return messageDTO(row);
 }
 
 function safeError(error: unknown, credential = "") {
@@ -573,6 +617,7 @@ export async function resolveRunActions(
     let output = "The user rejected this mutation. No files were changed.";
     let status = "rejected";
     let isError = true;
+    let toolImage: AttachmentDTO | null = null;
     if (decision === "approved") {
       try {
         output = action.toolName === CODESANDBOX_TOOL_NAME
@@ -586,7 +631,11 @@ export async function resolveRunActions(
             : action.toolName.startsWith("mcp_")
             ? await executeConnectorTool(action.toolName, action.input, signal)
             : MEDIA_MUTATING_TOOL_NAMES.has(action.toolName)
-              ? await commitMediaMutation(session.projectId ?? "", action.toolName, action.input, { connection: connectionFor(provider), signal })
+              ? await (async () => {
+                  const result = await commitMediaMutation(session.projectId ?? "", action.toolName, action.input, { connection: connectionFor(provider), signal });
+                  if (result.image) toolImage = result.image;
+                  return result.text;
+                })()
               : action.toolName === VOICE_TOOL_NAME
                 ? await commitVoiceMutation(session.projectId ?? "", action.input, { preferences, signal })
                 : action.toolName === SQL_TOOL_NAME
@@ -606,7 +655,11 @@ export async function resolveRunActions(
     if (action.messageId) {
       await db
         .update(messages)
-        .set({ status: status === "applied" ? "complete" : status, toolOutput: output })
+        .set({
+          status: status === "applied" ? "complete" : status,
+          toolOutput: output,
+          ...(toolImage ? { attachments: [toolImage] } : {}),
+        })
         .where(eq(messages.id, action.messageId));
     }
     results.push({ callId: action.providerCallId, content: output, isError });

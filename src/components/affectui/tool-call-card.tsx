@@ -38,6 +38,8 @@ export type ToolCallCardProps = {
   args?: unknown;
   /** What the tool returned – objects are pretty-printed, JSON strings parsed, other text shown as is */
   result?: unknown;
+  /** Optional media (e.g. a generated image) rendered under the result */
+  media?: ReactNode;
   /** Error message, shown when status is "error" */
   error?: string;
   /** When the call started (ms since epoch, e.g. Date.now()) – the live timer counts from here */
@@ -82,6 +84,7 @@ export function ToolCallCard({
   status,
   args,
   result,
+  media,
   error,
   startedAt,
   duration,
@@ -205,6 +208,7 @@ export function ToolCallCard({
                 <p className="ui-tclc__pending">Waiting for result…</p>
               </div>
             ) : null}
+            {media ? <div className="ui-tclc__section">{media}</div> : null}
             {args === undefined && result === undefined && status === "success" && (
               <p className="ui-tclc__pending">No arguments or result.</p>
             )}

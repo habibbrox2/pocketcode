@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { projectFiles } from "@/db/schema";
 import { callProvider, type ProviderConnection, type ProviderTool } from "./provider";
+import type { AttachmentDTO } from "./types";
 import { createPdfBytes, extractPdfText } from "./pdf";
 import { assertFetchableUrl, fetchOutbound, fetchOutboundDetailed, privateOutboundAllowed, signalWithTimeout } from "./url-security";
 
@@ -311,7 +312,8 @@ export async function previewMediaMutation(
   };
 }
 
-async function upsertBinaryFile(projectId: string, path: string, dataB64: string): Promise<void> {
+/** Persist a base64 binary payload as a project file (used for generated images). */
+export async function upsertBinaryFile(projectId: string, path: string, dataB64: string): Promise<void> {
   const content = `base64:${dataB64}`;
   if (content.length > MAX_STORED_BASE64_CHARS) throw new Error("Generated file is too large to store in the project (over ~3 MB encoded).");
   const existing = await oneProjectFile(projectId, path);
@@ -322,13 +324,104 @@ async function upsertBinaryFile(projectId: string, path: string, dataB64: string
   }
 }
 
+export const IMAGE_SIZES = ["1024x1024", "1024x1792", "1792x1024"] as const;
+export type ImageSize = (typeof IMAGE_SIZES)[number];
+
+export type GeneratedImage = { dataB64: string; mime: string; model: string; size: ImageSize };
+
+/** Human-readable name for a generated image attachment (slug from the prompt). */
+export function generatedImageName(prompt: string, mime: string): string {
+  const ext = mime === "image/jpeg" ? "jpg" : mime === "image/gif" ? "gif" : mime === "image/webp" ? "webp" : "png";
+  const slug = prompt
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return `generated-${slug || "image"}.${ext}`;
+}
+
+/** Sniff an image mime type from its leading bytes (providers don't always say); defaults to PNG. */
+export function sniffGeneratedImageMime(bytes: Uint8Array): string {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61
+  ) return "image/gif";
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) return "image/webp";
+  return "image/png";
+}
+
+/** Extract the first image (base64 or URL) from an images-API response. Pure; unit-tested. */
+export function parseImageGenerationResponse(parsed: unknown): { b64_json: string } | { url: string } {
+  const data = parsed !== null && typeof parsed === "object" ? (parsed as { data?: unknown }).data : undefined;
+  const first = Array.isArray(data) ? data[0] : undefined;
+  const record = first !== null && typeof first === "object" ? (first as Record<string, unknown>) : {};
+  if (typeof record.b64_json === "string" && record.b64_json) return { b64_json: record.b64_json };
+  if (typeof record.url === "string" && record.url) return { url: record.url };
+  throw new Error("Image generation returned no image data.");
+}
+
+/**
+ * Call an OpenAI-compatible provider's images endpoint and return the image
+ * as base64 + mime. Shared by the generate_image agent tool and the chat
+ * UI's dedicated "Generate image" action (/api/images/generate).
+ */
+export async function generateProviderImage(
+  connection: ProviderConnection,
+  input: { prompt: string; model?: string; size?: string },
+  signal?: AbortSignal,
+): Promise<GeneratedImage> {
+  if (connection.protocol !== "openai") {
+    throw new Error("Image generation requires an OpenAI-compatible provider (Anthropic Messages API has no image endpoint). Switch the provider or use analyze_image/ocr_image instead.");
+  }
+  const prompt = input.prompt.trim().slice(0, 2000);
+  if (!prompt) throw new Error("generate_image requires a prompt.");
+  const model = input.model && /^[A-Za-z0-9._-]{1,80}$/.test(input.model.trim()) ? input.model.trim() : "gpt-image-1";
+  const size = (IMAGE_SIZES as readonly string[]).includes(input.size ?? "") ? (input.size as ImageSize) : "1024x1024";
+  const endpoint = `${connection.baseUrl.replace(/\/+$/, "")}/images/generations`;
+  const { signal: combined, cleanup } = signalWithTimeout(signal, 120_000);
+  let response: Response;
+  try {
+    response = await fetchOutbound(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` },
+      body: JSON.stringify({ model, prompt, size, n: 1 }),
+      signal: combined,
+      cache: "no-store",
+    }, { allowPrivate: privateOutboundAllowed("provider"), label: "Image generation endpoint" });
+  } finally {
+    cleanup();
+  }
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Image generation failed with HTTP ${response.status}: ${text.slice(0, 400)}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error("Image generation returned an unreadable response.");
+  }
+  const result = parseImageGenerationResponse(parsed);
+  if ("b64_json" in result) {
+    const head = Buffer.from(result.b64_json.slice(0, 80), "base64");
+    return { dataB64: result.b64_json, mime: sniffGeneratedImageMime(head), model, size };
+  }
+  const bytes = await fetchBinaryUrl(result.url, signal, "image");
+  return { dataB64: bytes.toString("base64"), mime: sniffGeneratedImageMime(bytes), model, size };
+}
+
 /** Execute an approved generate_image/create_pdf: calls the provider/filesystem and stores the result. */
 export async function commitMediaMutation(
   projectId: string,
   name: string,
   input: Record<string, unknown>,
   context: MediaToolContext,
-): Promise<string> {
+): Promise<{ text: string; image?: AttachmentDTO }> {
   const path = defaultMediaPath(name, input);
   if (name === "create_pdf") {
     const content = typeof input.content === "string" ? input.content : "";
@@ -336,52 +429,30 @@ export async function commitMediaMutation(
     const title = typeof input.title === "string" ? input.title : "";
     const bytes = createPdfBytes(title, content);
     await upsertBinaryFile(projectId, path, bytes.toString("base64"));
-    return `Created PDF ${path} (${bytes.length} bytes). Open it in the Files tab to preview/download.`;
+    return { text: `Created PDF ${path} (${bytes.length} bytes). Open it in the Files tab to preview/download.` };
   }
   if (name === "generate_image") {
-    const { connection } = context;
-    if (connection.protocol !== "openai") {
-      throw new Error("Image generation requires an OpenAI-compatible provider (Anthropic Messages API has no image endpoint). Switch the provider or use analyze_image/ocr_image instead.");
-    }
     const prompt = typeof input.prompt === "string" ? input.prompt.trim().slice(0, 2000) : "";
     if (!prompt) throw new Error("generate_image requires a prompt.");
-    const model = typeof input.model === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(input.model.trim()) ? input.model.trim() : "gpt-image-1";
-    const size = typeof input.size === "string" && ["1024x1024", "1024x1792", "1792x1024"].includes(input.size) ? input.size : "1024x1024";
-    const endpoint = `${connection.baseUrl.replace(/\/+$/, "")}/images/generations`;
-    const { signal: combined, cleanup } = signalWithTimeout(context.signal, 120_000);
-    let response: Response;
-    try {
-      response = await fetchOutbound(endpoint, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${connection.apiKey}` },
-        body: JSON.stringify({ model, prompt, size, n: 1 }),
-        signal: combined,
-        cache: "no-store",
-      }, { allowPrivate: privateOutboundAllowed("provider"), label: "Image generation endpoint" });
-    } finally {
-      cleanup();
-    }
-    const text = await response.text();
-    if (!response.ok) throw new Error(`Image generation failed with HTTP ${response.status}: ${text.slice(0, 400)}`);
-    let parsed: { data?: Array<{ b64_json?: string; url?: string }> };
-    try {
-      parsed = JSON.parse(text) as typeof parsed;
-    } catch {
-      throw new Error("Image generation returned an unreadable response.");
-    }
-    const first = parsed.data?.[0];
-    if (!first) throw new Error("Image generation returned no image data.");
-    let dataB64: string;
-    if (first.b64_json) {
-      dataB64 = first.b64_json;
-    } else if (first.url) {
-      const bytes = await fetchBinaryUrl(first.url, context.signal, "image");
-      dataB64 = bytes.toString("base64");
-    } else {
-      throw new Error("Image generation returned neither base64 data nor a URL.");
-    }
-    await upsertBinaryFile(projectId, path, dataB64);
-    return `Generated image saved to ${path} (${model}, ${size}). Open it in the Files tab to view/download.`;
+    const generated = await generateProviderImage(
+      context.connection,
+      {
+        prompt,
+        model: typeof input.model === "string" ? input.model : undefined,
+        size: typeof input.size === "string" ? input.size : undefined,
+      },
+      context.signal,
+    );
+    await upsertBinaryFile(projectId, path, generated.dataB64);
+    return {
+      text: `Generated image saved to ${path} (${generated.model}, ${generated.size}). Shown in chat and in the Files tab.`,
+      image: {
+        name: path.split("/").pop() ?? path,
+        mime: generated.mime,
+        data: generated.dataB64,
+        size: Buffer.from(generated.dataB64, "base64").length,
+      },
+    };
   }
   throw new Error(`Unknown media mutation: ${name}`);
 }
