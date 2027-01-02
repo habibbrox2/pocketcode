@@ -19,6 +19,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -807,6 +809,7 @@ class LocalAgentEngine(private val store: LocalStore) {
 
     private suspend fun failRun(runId: String, sessionId: String, error: String) {
         val run = store.get("run", runId)
+        releaseSandboxLocal(run?.obj("state")?.strOrNull("sandboxId"))
         updateRun(runId) { map ->
             map["status"] = JsonPrimitive("failed")
             map["error"] = JsonPrimitive(error.take(1600))
@@ -821,6 +824,7 @@ class LocalAgentEngine(private val store: LocalStore) {
 
     private suspend fun cancelRun(runId: String, sessionId: String, state: MutableMap<String, JsonElement>? = null): JsonObject {
         val run = store.get("run", runId)
+        releaseSandboxLocal((state?.get("sandboxId") as? JsonPrimitive)?.contentOrNull ?: run?.obj("state")?.strOrNull("sandboxId"))
         updateRun(runId) { map ->
             map["status"] = JsonPrimitive("cancelled")
             map["error"] = JsonPrimitive("Stopped by user.")
@@ -1031,7 +1035,10 @@ class LocalAgentEngine(private val store: LocalStore) {
         }
         val sqlToolList = if (!directChat && preferences.bool("networkEgress", false) && preferences.bool("sqlTools", false) && preferences.str("sqlConnectionString").isNotBlank()) SQL_TOOLS else emptyList()
         val voiceToolList = if (!directChat && hasProject && preferences.bool("networkEgress", false) && preferences.bool("voiceTools", false) && (preferences.str("elevenLabsApiKey").isNotBlank() || preferences.str("cartesiaApiKey").isNotBlank())) VOICE_MUTATION_TOOLS else emptyList()
-        val tools = if (directChat) emptyList() else fileTools + dataToolList + webToolList + exaToolList + researchToolList + publicApiToolList + searxngToolList + searchApiToolList + mediaToolList + sqlToolList + voiceToolList + connectorTools
+        val codeSandboxApiKey = resolveCodeSandboxApiKey(preferences)
+        val sandboxToolList = if (!directChat && hasProject && preferences.bool("codeSandbox", false) && codeSandboxApiKey.isNotBlank()) listOf(CODE_SANDBOX_TOOL) else emptyList()
+        val sandboxNote = if (sandboxToolList.isNotEmpty()) "\n\nCodeSandbox sandbox availability:\n- Use sandbox_run_command to run real shell commands and code in an isolated CodeSandbox VM with the current project files synced.\n- Sandbox-only file changes are ephemeral and do not modify saved project files. Use write_file, patch_file, and delete_file for durable edits." else ""
+        val tools = if (directChat) emptyList() else fileTools + sandboxToolList + dataToolList + webToolList + exaToolList + researchToolList + publicApiToolList + searxngToolList + searchApiToolList + mediaToolList + sqlToolList + voiceToolList + connectorTools
         val pendingRecovery = state["pendingResults"] as? JsonArray
         if (pendingRecovery != null && pendingRecovery.isNotEmpty()) {
             state["messages"] = appendToolResults(connection.protocol, state["messages"] as JsonArray, pendingRecovery)
@@ -1070,7 +1077,7 @@ class LocalAgentEngine(private val store: LocalStore) {
                 LocalProviderClient.callProvider(
                     connection = connection,
                     system = baseSystemPrompt +
-                        if (directChat) "\n\nAssistant chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web." else if (!hasProject) "\n\nNo project is open (standalone chat): file tools and whole-project builds are unavailable because this session is stored without a project. Answer from the conversation; web, research, and public-API tools remain available. Suggest creating a project when file access is needed." else "",
+                        if (directChat) "\n\nAssistant chat mode: this is a plain conversation with no tools available. Answer directly and concisely; do not claim to have inspected files or the web." else if (!hasProject) "\n\nNo project is open (standalone chat): file tools and whole-project builds are unavailable because this session is stored without a project. Answer from the conversation; web, research, and public-API tools remain available. Suggest creating a project when file access is needed." else "" + sandboxNote,
                     messages = (state["messages"] as? JsonArray) ?: buildJsonArray { },
                     tools = tools,
                     maxTokens = if (mode == "reasoning") {
@@ -1109,6 +1116,11 @@ class LocalAgentEngine(private val store: LocalStore) {
 
             if (reply.calls.isEmpty()) {
                 stopIfCancelled()?.let { return it }
+                val completedSandboxId = (state["sandboxId"] as? JsonPrimitive)?.contentOrNull
+                if (completedSandboxId != null) {
+                    state.remove("sandboxId")
+                    releaseSandboxLocal(completedSandboxId)
+                }
                 val duration = (System.currentTimeMillis() - startedAtMs).toInt() + run.int("durationMs")
                 updateRun(runId) { map ->
                     map["status"] = JsonPrimitive("completed")
@@ -1183,7 +1195,11 @@ class LocalAgentEngine(private val store: LocalStore) {
                 }
                 try {
                     var toolImage: JsonObject? = null
-                    val result = if (call.name in MEDIA_MUTATING_TOOL_NAMES) {
+                    val result = if (call.name == SANDBOX_TOOL_NAME) {
+                        val sandboxResult = runSandboxCommandLocal(session.str("projectId"), call.input, (state["sandboxId"] as? JsonPrimitive)?.contentOrNull, codeSandboxApiKey)
+                        state["sandboxId"] = JsonPrimitive(sandboxResult.first)
+                        sandboxResult.second
+                    } else if (call.name in MEDIA_MUTATING_TOOL_NAMES) {
                         val mediaConnection = if (call.name == "generate_image" || call.name == "generate_video") {
                             resolveMediaConnectionLocal(
                                 if (call.name == "generate_image") "image" else "video",
@@ -1575,6 +1591,35 @@ class LocalAgentEngine(private val store: LocalStore) {
             put("path", path)
             put("diff", makeDiff(path, file?.str("content"), after))
         }
+    }
+
+    private fun loadProjectFilesLocal(projectId: String): List<Pair<String, String>> {
+        val files = store.list("file").filter { it.str("projectId") == projectId }.sortedBy { it.str("path") }
+        if (files.size > SANDBOX_MAX_SYNC_FILES) {
+            throw IllegalStateException("Project has ${files.size} files; the CodeSandbox sync limit is $SANDBOX_MAX_SYNC_FILES.")
+        }
+        val totalBytes = files.sumOf { it.str("content").toByteArray(Charsets.UTF_8).size }
+        if (totalBytes > SANDBOX_MAX_SYNC_BYTES) {
+            throw IllegalStateException("Project files total $totalBytes bytes; the CodeSandbox sync limit is $SANDBOX_MAX_SYNC_BYTES bytes.")
+        }
+        return files.map { it.str("path") to it.str("content") }
+    }
+
+    private suspend fun runSandboxCommandLocal(projectId: String, input: JsonObject, existingSandboxId: String?, apiKey: String): Pair<String, String> {
+        if (apiKey.isBlank()) {
+            throw IllegalStateException("CodeSandbox is not configured. Add a CodeSandbox API key in Settings \u2192 Capabilities, or set CSB_API_KEY on the backend.")
+        }
+        val command = validateSandboxCommandLocal(input)
+        val files = loadProjectFilesLocal(projectId)
+        return executeSandboxCommandLocal(apiKey, existingSandboxId, command, files)
+    }
+
+    /** Hibernate the run's sandbox after completion/failure/cancel (best-effort, mirrors web releaseSandbox). */
+    private suspend fun releaseSandboxLocal(sandboxId: String?) {
+        val id = sandboxId?.takeIf { it.isNotBlank() } ?: return
+        val apiKey = resolveCodeSandboxApiKey(store.preferences())
+        if (apiKey.isBlank()) return
+        withContext(Dispatchers.IO) { CsSandboxApi.hibernate(apiKey, id) }
     }
 
     private suspend fun commitMutation(projectId: String, name: String, input: JsonObject): String {

@@ -1,7 +1,6 @@
 package app.pocketharness.claude.local
 
 import android.content.Context
-import app.pocketharness.claude.BuildConfig
   import app.pocketharness.claude.backup.BackupRuntime
 import java.net.URI
 import java.net.URLEncoder
@@ -151,7 +150,7 @@ private suspend fun buildBootstrap(store: LocalStore, engine: LocalAgentEngine, 
         })
         put("connectors", buildJsonArray { connectors.forEach { add(connectorDto(it)) } })
         put("integrations", buildJsonObject {
-            put("codeSandboxConfigured", BuildConfig.CSB_API_KEY.isNotBlank() || preferences.str("codeSandboxApiKey").isNotBlank())
+            put("codeSandboxConfigured", resolveCodeSandboxApiKey(preferences).isNotBlank())
             put("exaConfigured", preferences.str("exaApiKey").isNotBlank())
             put("searchApisConfigured", listOf("braveApiKey", "tavilyApiKey", "serperApiKey", "firecrawlApiKey", "serpapiApiKey", "openWeatherApiKey", "giphyApiKey", "unsplashApiKey").any { preferences.str(it).isNotBlank() } || preferences.str("firecrawlBaseUrl").isNotBlank())
             put("voiceToolsConfigured", listOf("elevenLabsApiKey", "cartesiaApiKey").any { preferences.str(it).isNotBlank() })
