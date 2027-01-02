@@ -22,7 +22,9 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  Search,
   Settings2,
+  SquarePen,
   Trash2,
   X,
 } from "lucide-react";
@@ -41,6 +43,7 @@ import type { MobileScreen } from "./screen-ui";
 import type { AppPreferences } from "@/lib/app-preferences";
 import { NativeAppLock } from "@/lib/native-app-lock";
 import { DEFAULT_CHAT_SELECTION, defaultModelForProvider, loadChatSelection, saveChatSelection, shouldPersistChatSelection, type ChatSelection } from "@/lib/chat-selection";
+import { filterSessions, groupSessionsByRecency, isFreshEmptySession } from "@/lib/chat-navigation";
 import { BackupSetupPrompt, RestoreBackupAction } from "./device-backup";
 
 type Tab = "chat" | "files" | "runs" | "settings";
@@ -60,7 +63,11 @@ export function Workspace() {
   const [serverSetupOpen, setServerSetupOpen] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ProviderDTO | null>(null);
-  const [sessionsOpen, setSessionsOpen] = useState(false);
+  // Navigation drawer (chat history + primary nav), modeled on the
+  // ChatGPT/Gemini/Grok Android apps. Chat is the default home view:
+  // `tab` starts at "chat" and Android back returns there first.
+  const [navOpen, setNavOpen] = useState(false);
+  const [navQuery, setNavQuery] = useState("");
   const [providerMenuOpen, setProviderMenuOpen] = useState(false);
   const [chatSelection, setChatSelection] = useState<ChatSelection>(() => ({ ...DEFAULT_CHAT_SELECTION }));
   const [chatSelectionLoaded, setChatSelectionLoaded] = useState(false);
@@ -73,6 +80,7 @@ export function Workspace() {
   const [firstProjectDescription, setFirstProjectDescription] = useState("");
   const [creatingFirstProject, setCreatingFirstProject] = useState(false);
   const optimisticCounter = useRef(0);
+  const drawerTouchStartX = useRef<number | null>(null);
   const session = data?.activeSession ?? null;
   const project = data?.projects.find((item) => item.id === session?.projectId) ?? data?.projects[0];
   const provider = data?.providers.find((item) => item.id === session?.providerId);
@@ -257,7 +265,7 @@ export function Workspace() {
     App.addListener("backButton", ({ canGoBack }) => {
       if (locked) { App.exitApp(); return; }
       if (providerOpen) closeProvider();
-      else if (sessionsOpen) setSessionsOpen(false);
+      else if (navOpen) setNavOpen(false);
       else if (activeScreen) closeScreen();
       else if (tab !== "chat") setTab("chat");
       else if (canGoBack) window.history.back();
@@ -267,7 +275,7 @@ export function Workspace() {
       else removeListener = () => { void handle.remove(); };
     });
     return () => { disposed = true; removeListener?.(); };
-  }, [closeProvider, providerOpen, sessionsOpen, tab, activeScreen, locked]);
+  }, [closeProvider, providerOpen, navOpen, tab, activeScreen, locked]);
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     let remove = () => undefined;
@@ -381,6 +389,14 @@ export function Workspace() {
     return () => { document.removeEventListener("pointerdown", onPointerDown); document.removeEventListener("keydown", onKeyDown); };
   }, [providerMenuOpen]);
 
+  // Escape closes the navigation drawer (desktop keyboards / web).
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setNavOpen(false); };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [navOpen]);
+
   const selectProjectContext = async (projectId: string) => {
     if (!data || projectId === project?.id) return;
     const existing = data.sessions.find((item) => item.projectId === projectId);
@@ -417,10 +433,13 @@ export function Workspace() {
 
   const newSession = async () => {
     if (!project) return;
+    // Already on a fresh empty chat: just go there (and close the
+    // drawer) instead of stacking up another empty conversation.
+    if (isFreshEmptySession(session)) { setNavOpen(false); setScreenStack([]); setTab("chat"); return; }
     setBusy(true);
     try {
       const result = await requestJSON("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, providerId: data?.providers.find((item) => item.isActive)?.id ?? provider?.id }) }) as { workspace: BootstrapDTO };
-      applyWorkspace(result.workspace); setSessionsOpen(false); setTab("chat"); notify("New session ready");
+      applyWorkspace(result.workspace); setNavOpen(false); setTab("chat"); notify("New session ready");
     } catch (error) { notify(error instanceof Error ? error.message : "Could not create session", true); }
     finally { setBusy(false); }
   };
@@ -430,7 +449,7 @@ export function Workspace() {
     setBusy(true);
     try {
       const result = await requestJSON(`/api/sessions/${id}`, { method: "DELETE" }) as { workspace: BootstrapDTO };
-      applyWorkspace(result.workspace); setSessionsOpen(false); notify("Session deleted");
+      applyWorkspace(result.workspace); setNavOpen(false); notify("Session deleted");
     } catch (error) { notify(error instanceof Error ? error.message : "Could not delete session", true); }
     finally { setBusy(false); }
   };
@@ -487,18 +506,39 @@ export function Workspace() {
   );
   if (!data || !session || !project) return null;
 
-  const sessionList = <div className="session-list">{data.sessions.map((item) => <div key={item.id} className={`session-item ${item.id === session.id ? "active" : ""}`}><button onClick={() => { load(item.id); setSessionsOpen(false); setTab("chat"); }}><span className="session-icon"><MessageSquare size={14} /></span><span><strong>{item.title}</strong><small>{item.model || "No provider"} · {new Date(item.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</small></span>{item.status !== "idle" ? <LoaderCircle className="spin" size={13} /> : item.id === session.id ? <ChevronRight size={14} /> : null}</button>{item.id === session.id && data.sessions.length > 1 && <button className="session-delete" onClick={() => removeSession(item.id)} aria-label={`Delete session: ${item.title}`}><Trash2 size={12} /></button>}</div>)}</div>;
+  const sessionList = <div className="session-list">{data.sessions.map((item) => <div key={item.id} className={`session-item ${item.id === session.id ? "active" : ""}`}><button onClick={() => { load(item.id); setNavOpen(false); setTab("chat"); }}><span className="session-icon"><MessageSquare size={14} /></span><span><strong>{item.title}</strong><small>{item.model || "No provider"} · {new Date(item.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</small></span>{item.status !== "idle" ? <LoaderCircle className="spin" size={13} /> : item.id === session.id ? <ChevronRight size={14} /> : null}</button>{item.id === session.id && data.sessions.length > 1 && <button className="session-delete" onClick={() => removeSession(item.id)} aria-label={`Delete session: ${item.title}`}><Trash2 size={12} /></button>}</div>)}</div>;
+
+  const navSessionGroups = groupSessionsByRecency(filterSessions(data.sessions, navQuery));
+  const goToTab = (next: Tab) => { setNavOpen(false); setScreenStack([]); changeTab(next); };
+  const goToScreen = (screen: MobileScreen) => { setNavOpen(false); openScreen(screen, true); };
 
   return (
-    <div className={`workspace-app ${data.preferences.fullScreen && (tab === "chat" || tab === "files") ? "workspace-fullscreen" : ""}`}>
+    <div
+      className={`workspace-app ${data.preferences.fullScreen && (tab === "chat" || tab === "files") ? "workspace-fullscreen" : ""}`}
+      onTouchStart={(event) => { drawerTouchStartX.current = event.touches[0]?.clientX ?? null; }}
+      onTouchEnd={(event) => {
+        // Edge swipe (from the left screen edge) opens the navigation
+        // drawer, as in ChatGPT/Gemini/Grok on Android. Mobile widths only.
+        const startX = drawerTouchStartX.current;
+        drawerTouchStartX.current = null;
+        if (startX != null && startX < 28 && (event.changedTouches[0]?.clientX ?? 0) - startX > 64 && window.innerWidth <= 900) setNavOpen(true);
+      }}
+    >
       <header className="app-header">
+        <button className="nav-menu-button" onClick={() => setNavOpen(true)} aria-label="Open navigation menu"><Menu size={20} /></button>
         <div className="app-brand"><Link href="/" className="brand" aria-label="Back to overview"><span className="brand-mark">P<span /></span><span>POCKET<br />HARNESS</span></Link><span className="unofficial-badge">UNOFFICIAL</span></div>
-        <button className="mobile-session-button" onClick={() => setSessionsOpen(true)} aria-label={`Switch session, current: ${session.title}`}><MessageSquare size={16} /><span>{session.title}</span><ChevronDown size={14} /></button>
+        <button className="mobile-session-button" onClick={() => setNavOpen(true)} aria-label={`Navigation and chats, current: ${session.title}`}><MessageSquare size={16} /><span>{session.title}</span><ChevronDown size={14} /></button>
         <div className="app-breadcrumb"><FolderGit2 size={15} /><span>{project.slug}</span><ChevronRight size={13} /><strong>{session.title}</strong><span className={`session-status status-${session.status}`}><i />{session.status.replaceAll("_", " ")}</span></div>
-        <div className="app-header-actions"><div className="provider-picker-wrap"><button className="provider-pill" onClick={() => provider ? setProviderMenuOpen((value) => !value) : openCurrentProvider()} disabled={busy} aria-haspopup="true" aria-expanded={providerMenuOpen} aria-label={provider ? `Provider: ${provider.name}. Tap to change provider` : "Connect provider"}>{provider ? <><Globe2 size={15} /><span className="provider-picker-name"><span className="provider-mini-dot" />{provider.name}</span><small>{provider.model}</small></> : <><KeyRound size={14} /><span>Connect provider</span></>}<ChevronDown size={13} /></button>{providerMenuOpen && provider && <div className="provider-picker-menu" aria-label="Select provider">{data.providers.map((item) => <button key={item.id} type="button" aria-current={item.id === provider.id ? "true" : undefined} aria-label={`Select provider ${item.name}`} className={item.id === provider.id ? "active" : ""} onClick={() => { setProviderMenuOpen(false); void selectProvider(item.id); }}><Globe2 size={15} /><span><strong>{item.name}</strong><small>{item.model}</small></span>{item.id === provider.id ? <Check size={15} /> : null}</button>)}<button type="button" className="provider-picker-add" aria-label={data.providers.length ? "Edit provider" : "Connect provider"} onClick={() => { setProviderMenuOpen(false); openCurrentProvider(); }}><Plus size={15} /><span><strong>{data.providers.length ? "Edit provider" : "Connect provider"}</strong><small>Add or edit API key and endpoint</small></span></button></div>}</div><button className="icon-button all-screens-trigger" onClick={() => openScreen("more", true)} aria-label="Open all app screens"><Menu size={17} /></button><Link href="/" className="icon-button desktop-only" aria-label="Overview"><ArrowLeft size={17} /></Link></div>
+        <div className="app-header-actions"><button className="nav-new-chat-button" onClick={() => void newSession()} disabled={busy} aria-label="New chat"><SquarePen size={19} /></button><div className="provider-picker-wrap"><button className="provider-pill" onClick={() => provider ? setProviderMenuOpen((value) => !value) : openCurrentProvider()} disabled={busy} aria-haspopup="true" aria-expanded={providerMenuOpen} aria-label={provider ? `Provider: ${provider.name}. Tap to change provider` : "Connect provider"}>{provider ? <><Globe2 size={15} /><span className="provider-picker-name"><span className="provider-mini-dot" />{provider.name}</span><small>{provider.model}</small></> : <><KeyRound size={14} /><span>Connect provider</span></>}<ChevronDown size={13} /></button>{providerMenuOpen && provider && <div className="provider-picker-menu" aria-label="Select provider">{data.providers.map((item) => <button key={item.id} type="button" aria-current={item.id === provider.id ? "true" : undefined} aria-label={`Select provider ${item.name}`} className={item.id === provider.id ? "active" : ""} onClick={() => { setProviderMenuOpen(false); void selectProvider(item.id); }}><Globe2 size={15} /><span><strong>{item.name}</strong><small>{item.model}</small></span>{item.id === provider.id ? <Check size={15} /> : null}</button>)}<button type="button" className="provider-picker-add" aria-label={data.providers.length ? "Edit provider" : "Connect provider"} onClick={() => { setProviderMenuOpen(false); openCurrentProvider(); }}><Plus size={15} /><span><strong>{data.providers.length ? "Edit provider" : "Connect provider"}</strong><small>Add or edit API key and endpoint</small></span></button></div>}</div><button className="icon-button all-screens-trigger" onClick={() => openScreen("more", true)} aria-label="Open all app screens"><Menu size={17} /></button><Link href="/" className="icon-button desktop-only" aria-label="Overview"><ArrowLeft size={17} /></Link></div>
       </header>
       <div className="workspace-grid">
         <aside className="workspace-left">
+          <nav className="side-nav" aria-label="Workspace views">
+            <button className={tab === "chat" && !activeScreen ? "active" : ""} onClick={() => changeTab("chat")}><MessageSquare size={16} /> Chat{session.pendingActions?.length ? <span className="nav-badge">{session.pendingActions.length}</span> : null}</button>
+            <button className={tab === "files" ? "active" : ""} onClick={() => changeTab("files")}><Files size={16} /> Code</button>
+            <button className={tab === "runs" ? "active" : ""} onClick={() => changeTab("runs")}><Activity size={16} /> Runs{session.runs?.length ? <span className="nav-badge nav-badge-quiet">{session.runs.length}</span> : null}</button>
+            <button className={tab === "settings" ? "active" : ""} onClick={() => changeTab("settings")}><Settings2 size={16} /> Settings</button>
+          </nav>
           <section className="left-project"><div className="settings-title"><span>PROJECT</span><span className="sync-label">LIVE</span></div><div className="project-identity"><span><FolderGit2 size={19} /></span><div><strong>{project.name}</strong><small>{project.rootPath}</small></div></div><p>{project.description}</p></section>
           <section className="left-sessions"><div className="settings-title"><span>SESSIONS · {data.sessions.length}</span><button className="icon-button small-icon" onClick={newSession} disabled={busy} aria-label="New session"><Plus size={16} /></button></div>{sessionList}<button className="new-session-button" onClick={newSession} disabled={busy}><Plus size={14} /> New session</button></section>
           <section className="left-files"><div className="settings-title"><span>QUICK FILES</span><button className="text-button" onClick={() => changeTab("files")}>VIEW ALL</button></div>{project.files.slice(0, 6).map((file) => <button key={file.id} onClick={() => { setSelectedPath(file.path); changeTab("files"); }}><Files size={13} /><span>{file.path}</span></button>)}</section>
@@ -516,8 +556,55 @@ export function Workspace() {
         <aside className="workspace-right"><button className="app-screens-link" onClick={() => openScreen("more", true)}><Menu size={14} /> All app screens <ChevronRight size={13} /></button><SettingsPanel providers={data.providers} session={session} busy={busy} onAdd={openAddProvider} onEdit={(item) => { setEditingProvider(item); setProviderOpen(true); }} onSelect={selectProvider} onUpdateSession={updateSession} onOpenConnectors={() => openScreen("connectors", true)} /></aside>
       </div>
       {!locked && !providerOpen && <BackupSetupPrompt notify={notify} shouldOffer={Boolean(data.projects.length || data.providers.length)} />}
-      <nav className="mobile-bottom-nav">{(["chat", "projects", "files", "runs", "more"] as const).map((item) => <button key={item} className={(item === tab || (item === "projects" && activeScreen === "projects") || (item === "more" && activeScreen && activeScreen !== "projects")) ? "active" : ""} onClick={() => item === "projects" || item === "more" ? openScreen(item, true) : changeTab(item)}>{item === "chat" ? <MessageSquare size={19} /> : item === "projects" ? <FolderGit2 size={19} /> : item === "files" ? <Files size={19} /> : item === "runs" ? <Activity size={19} /> : <Menu size={19} />}<span>{item === "files" ? "Code" : item[0].toUpperCase() + item.slice(1)}</span>{item === "chat" && session.pendingActions?.length ? <i /> : null}</button>)}</nav>
-      <div className={`session-drawer-layer ${sessionsOpen ? "is-open" : ""}`} aria-hidden={!sessionsOpen}><button className="modal-scrim" onClick={() => setSessionsOpen(false)} aria-label="Close sessions" /><aside className="session-drawer"><header><div><span className="eyebrow">{project.name}</span><h2>Your sessions</h2></div><button className="icon-button" onClick={() => setSessionsOpen(false)} aria-label="Close sessions"><X size={18} /></button></header>{sessionList}<button className="button button-primary full-button" onClick={newSession}><Plus size={16} /> New session</button></aside></div>
+      {/* No mobile bottom tab bar: navigation lives in the drawer
+          (hamburger / edge-swipe), matching mainstream chat apps. */}
+      {/* Navigation drawer: ChatGPT/Gemini/Grok-style slide-over with new
+          chat, search, primary destinations, grouped chat history, and a
+          provider/footer. Chat is home; Android back closes this first. */}
+      <div className={`nav-drawer-layer ${navOpen ? "is-open" : ""}`} aria-hidden={!navOpen}>
+        <button className="modal-scrim" onClick={() => setNavOpen(false)} aria-label="Close navigation" />
+        <aside className="nav-drawer" role="dialog" aria-modal="true" aria-label="Navigation menu">
+          <header className="nav-drawer-head">
+            <span className="brand-mark">P<span /></span>
+            <div><strong>Pocket Harness</strong><small>{project.name}</small></div>
+            <button className="icon-button" onClick={() => setNavOpen(false)} aria-label="Close navigation"><X size={18} /></button>
+          </header>
+          <button className="nav-new-chat" onClick={() => void newSession()} disabled={busy}><SquarePen size={17} /> New chat</button>
+          <label className="nav-search"><Search size={16} /><input value={navQuery} onChange={(event) => setNavQuery(event.target.value)} placeholder="Search chats" aria-label="Search chats" /></label>
+          <nav className="nav-section" aria-label="Primary">
+            <button className={`nav-item ${tab === "chat" && !activeScreen ? "active" : ""}`} onClick={() => goToTab("chat")}><MessageSquare size={18} /> Chat{session.pendingActions?.length ? <span className="nav-badge">{session.pendingActions.length}</span> : null}</button>
+            <button className={`nav-item ${activeScreen === "projects" ? "active" : ""}`} onClick={() => goToScreen("projects")}><FolderGit2 size={18} /> Projects</button>
+            <button className={`nav-item ${tab === "files" && !activeScreen ? "active" : ""}`} onClick={() => goToTab("files")}><Files size={18} /> Code</button>
+            <button className={`nav-item ${tab === "runs" && !activeScreen ? "active" : ""}`} onClick={() => goToTab("runs")}><Activity size={18} /> Runs</button>
+            <button className={`nav-item ${tab === "settings" && !activeScreen ? "active" : ""}`} onClick={() => goToTab("settings")}><Settings2 size={18} /> Settings</button>
+          </nav>
+          <div className="nav-scroll">
+            <h3>Chats</h3>
+            {navSessionGroups.length ? navSessionGroups.map((group) => (
+              <section key={group.label} className="nav-group">
+                <h4>{group.label}</h4>
+                {group.items.map((item) => <div key={item.id} className={`session-item ${item.id === session.id ? "active" : ""}`}>
+                  <button onClick={() => { void load(item.id); setNavOpen(false); setTab("chat"); }} aria-current={item.id === session.id ? "true" : undefined} aria-label={`Open chat: ${item.title}`}>
+                    <span className="session-icon"><MessageSquare size={14} /></span>
+                    <span><strong>{item.title}</strong><small>{item.model || "No provider"} · {new Date(item.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</small></span>
+                    {item.status !== "idle" ? <LoaderCircle className="spin" size={13} /> : item.id === session.id ? <ChevronRight size={14} /> : null}
+                  </button>
+                  {data.sessions.length > 1 && <button className="session-delete" onClick={() => void removeSession(item.id)} aria-label={`Delete chat: ${item.title}`}><Trash2 size={12} /></button>}
+                </div>)}
+              </section>
+            )) : <p className="nav-empty">{navQuery.trim() ? `No chats match "${navQuery.trim()}".` : "No chats yet. Start a new chat above."}</p>}
+          </div>
+          <footer className="nav-drawer-foot">
+            <button className="nav-item" onClick={() => { setNavOpen(false); openCurrentProvider(); }} aria-label={provider ? `Provider: ${provider.name}, ${provider.model}. Edit provider` : "Connect a model provider"}>
+              {provider ? <Globe2 size={18} /> : <KeyRound size={18} />}
+              <span className="nav-item-copy"><strong>{provider?.name ?? "No provider connected"}</strong><small>{provider?.model ?? "Tap to connect a model"}</small></span>
+              <ChevronRight size={15} />
+            </button>
+            <button className={`nav-item ${activeScreen && activeScreen !== "projects" ? "active" : ""}`} onClick={() => goToScreen("more")}><Menu size={18} /> All screens &amp; settings</button>
+            <div className="nav-sync"><span className="status-dot" /><span>PostgreSQL workspace</span><small>SYNCED</small></div>
+          </footer>
+        </aside>
+      </div>
       {activeScreen && <MobileScreenHost screen={activeScreen} data={data} onBack={closeScreen} onNavigate={openScreen} onPreference={updatePreferences} onWorkspace={(workspace) => { applyWorkspace(workspace); if (activeScreen === "projects" && workspace.activeSession?.projectId !== session.projectId) { setScreenStack([]); setTab("chat"); } }} onOpenProvider={openAddProvider} onChangeServer={() => setServerSetupOpen(true)} notify={notify} />}
       <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
       {locked && <div className="native-lock-screen"><span className="brand-mark">P<span /></span><LockKeyhole size={32} /><h2>Workspace locked</h2><p>Authenticate with your Android biometric or device credential to continue.</p><button className="button button-primary" onClick={unlock} disabled={lockBusy}>{lockBusy ? <LoaderCircle className="spin" size={17} /> : <LockKeyhole size={17} />} Unlock Pocket Harness</button></div>}
