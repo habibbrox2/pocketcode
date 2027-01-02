@@ -593,8 +593,8 @@ export function Workspace() {
         <header className="standalone-chat-head">
           <span className="standalone-brand"><span className="brand-mark">P<span /></span><strong>PocketCode</strong><small>Assistant</small></span>
           <span className="standalone-head-actions">
-            <button type="button" className="standalone-new-project" onClick={() => { void newSession(); }} disabled={busy}><Plus size={15} /> New chat</button>
-            <button type="button" className="standalone-new-project" onClick={() => setStandaloneProjectOpen(true)}><Plus size={15} /> New project</button>
+            <button type="button" className="standalone-new-project" onClick={() => { void newSession(); }} disabled={busy}><Plus size={15} /><span className="standalone-head-label">New chat</span></button>
+            <button type="button" className="standalone-new-project" onClick={() => setStandaloneProjectOpen(true)}><Plus size={15} /><span className="standalone-head-label">New project</span></button>
           </span>
         </header>
         <ChatView session={session} provider={provider} project={STANDALONE_EMPTY_PROJECT} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} hideContextPicker onPreference={updatePreferences} onRefresh={() => load(session?.id, true)} onRevert={revertToMessage} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />

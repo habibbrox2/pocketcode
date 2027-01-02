@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the web app background variable in src/app/globals.css and
+         capacitor.config.ts android.backgroundColor / StatusBar color. -->
+    <color name="pocket_bg">#0B0C0E</color>
+</resources>
