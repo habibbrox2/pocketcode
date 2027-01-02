@@ -99,6 +99,11 @@
   .standalone-new-project{padding:8px 11px}
 }
 .standalone-chat .chat-view{flex:1;min-height:0}
+/* Toast in standalone chat: the shared .app-toast is anchored to the
+   bottom for the workspace (above the mobile bottom nav), but here the
+   composer owns the bottom — anchor under the header instead. */
+.standalone-chat .app-toast{top:calc(64px + env(safe-area-inset-top,0px));bottom:auto;transform:translate(-50%,-8px)}
+.standalone-chat .app-toast.show{transform:translate(-50%,0)}
 .standalone-sheet-backdrop{position:fixed;inset:0;background:rgb(0 0 0/.55);display:grid;place-items:end center;z-index:60}
 .standalone-sheet{width:min(480px,100%);max-height:88dvh;overflow:auto;background:#17191d;border:1px solid #2c2f36;border-radius:20px 20px 0 0;padding:20px;color:#e7eaee}
 .standalone-sheet h2{margin:0 0 6px;font-size:18px}
