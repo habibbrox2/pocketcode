@@ -374,20 +374,44 @@ a { color: inherit; text-decoration: none; }
 .provider-picker-menu strong { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .provider-picker-menu small { color: #8a8f88; font-size: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .provider-picker-menu .provider-picker-add { border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; color: var(--accent); }
-.chat-control-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 9px 12px 2px; width: 100%; max-width: 780px; margin: 0 auto; box-sizing: border-box; }
+/* Chat control bar (model \u00b7 mode \u00b7 context) \u2014 responsive redesign for
+   every Android screen size and every chat mode (workspace + standalone):
+   - small phones: model + context on row 1, mode segmented full-width on
+     row 2 with equal-width segments (labels truncate, never overflow)
+   - \u2265480px: single row (model | mode | context)
+   - \u2265900px: roomier spacing (tablets, foldables, desktop web)
+   - short landscape screens: compact heights
+   Standalone chatbot adds .chat-control-bar--no-context (project picker
+   hidden): model takes the full first row on phones, two columns above.
+   Touch targets stay \u226544px. */
+.chat-control-bar { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 8px; padding: 10px 12px 6px; width: 100%; max-width: 840px; margin: 0 auto; box-sizing: border-box; }
 .chat-control-wrap { position: relative; min-width: 0; }
-.chat-control-model { flex: 1 1 auto; max-width: 300px; }
-.chat-control-context { flex: 1 1 0; max-width: 300px; }
-.chat-control-button { width: 100%; min-height: 44px; border: 1px solid var(--line-strong); border-radius: 10px; background: #151719; color: var(--text); display: flex; align-items: center; gap: 7px; padding: 0 12px; font-size: 10px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.chat-control-model { grid-column: 1; grid-row: 1; min-width: 0; }
+.chat-control-context { grid-column: 2; grid-row: 1; min-width: 0; max-width: 44vw; }
+.chat-mode-segmented { grid-column: 1 / -1; grid-row: 2; width: 100%; min-width: 0; }
+.chat-mode-segmented .ui-segc__track { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: 100%; }
+.chat-mode-segmented .ui-segc__opt { min-width: 0; }
+.chat-mode-segmented .ui-segc__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-control-bar--no-context .chat-control-model { grid-column: 1 / -1; }
+.chat-control-button { width: 100%; min-height: 44px; border: 1px solid var(--line-strong); border-radius: 12px; background: #151719; color: var(--text); display: flex; align-items: center; gap: 7px; padding: 0 12px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.chat-control-button svg { flex: none; }
 .chat-control-button span { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .chat-control-button:disabled { opacity: .5; cursor: not-allowed; }
-.chat-mode-pill { flex: none; min-height: 44px; border: 1px solid var(--line); border-radius: 999px; background: #151719; color: #a5aaa1; padding: 0 13px; font-size: 9px; cursor: pointer; white-space: nowrap; }
-.chat-mode-pill.active { border-color: rgba(255,120,73,.45); color: var(--accent); background: var(--accent-soft); }
-/* Phones: the mode segmented control takes its own centered row so the
-   model/context triggers get the full first row instead of truncating. */
-@media (max-width: 640px) {
-  .chat-mode-segmented { flex: 1 1 100%; justify-content: center; }
-  .chat-control-model, .chat-control-context { max-width: none; }
+@media (min-width: 480px) {
+  .chat-control-bar { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+  .chat-mode-segmented { grid-column: 2; grid-row: 1; justify-self: center; width: auto; min-width: 230px; }
+  .chat-control-context { grid-column: 3; max-width: 230px; }
+  .chat-control-bar--no-context { grid-template-columns: minmax(0, 1fr) auto; }
+  .chat-control-bar--no-context .chat-control-model { grid-column: 1; }
+  .chat-control-bar--no-context .chat-mode-segmented { grid-column: 2; }
+}
+@media (min-width: 900px) {
+  .chat-control-bar { gap: 10px; padding: 12px 16px 8px; }
+  .chat-control-button { font-size: 13px; }
+}
+@media (max-height: 480px) {
+  .chat-control-bar { padding-top: 6px; padding-bottom: 2px; }
+  .chat-control-button { min-height: 40px; }
 }
 .model-picker-menu { position: absolute; top: calc(100% + 8px); z-index: 60; padding: 7px; background: #1b1e20; border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 18px 50px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 3px; max-height: 320px; overflow-y: auto; }
 .model-picker-menu > button { width: 100%; min-height: 44px; border: 0; border-radius: 8px; background: transparent; color: #b2b7ad; display: flex; align-items: center; gap: 9px; padding: 8px; text-align: left; cursor: pointer; font-size: 10px; }
