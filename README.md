@@ -91,6 +91,10 @@ Set `CSB_API_KEY` on the Next.js backend (create a token at https://codesandbox.
    ```
    The script loads `.env` with `dotenv`, creates a CodeSandbox VM, runs `echo "Hello from CodeSandbox"`, prints the sandbox ID and output, then disconnects and disposes the client.
 
+### Other build runtimes (Piston + Sandpack)
+
+Beyond CodeSandbox, the agent gains **`run_code`** — single-file execution in 50+ languages on the free, keyless Piston API (approval-gated; enable under Capabilities → Remote code execution (Piston)) — and the Files tab gains an instant **Sandpack preview** for web projects (React/vanilla, saved files, no key or isolation headers needed). WebContainer/Pyodide were evaluated and deferred; rationale and limits: [`docs/RUNTIMES.md`](docs/RUNTIMES.md).
+
 ## Embedded Android local server
 
 The Android app now runs a native Kotlin **Ktor** HTTP server bound to `127.0.0.1:4317` with a **Room/SQLite** database. It serves the bundled static UI and implements the workspace, provider, session, file, export, and agent APIs locally; provider model calls go directly from Kotlin. No remote backend is required.

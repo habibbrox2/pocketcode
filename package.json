@@ -20,6 +20,7 @@
     "@capacitor/haptics": "^9.0.0",
     "@capacitor/preferences": "^9.0.0",
     "@capacitor/status-bar": "^9.0.0",
+    "@codesandbox/sandpack-client": "^2.19.8",
     "@codesandbox/sdk": "^2.4.2",
     "@radix-ui/react-slot": "^1.5.6",
     "class-variance-authority": "^0.7.1",

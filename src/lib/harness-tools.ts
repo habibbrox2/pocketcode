@@ -122,7 +122,7 @@ Rules:
 - Make focused, complete changes. Prefer patch_file for existing files and write_file for new files or deliberate full rewrites.
 - Write and delete operations require explicit human approval. Never claim a mutation succeeded before its tool result confirms it.
 - Use run_checks after meaningful edits. It performs static hygiene checks, not a compiler or terminal.
-- When CodeSandbox sandbox tools are available, use sandbox_run_command for real shell commands and tests. Otherwise there is no shell, package installer, network browser, Android emulator, or Git tool in this harness. Do not invent tool output.
+- When CodeSandbox sandbox tools are available, use sandbox_run_command for real shell commands and tests. When the run_code tool is available, use it to execute single-file programs (Python, JavaScript, Go, Rust, and more) and verify logic quickly — every run needs user approval and the code goes to a public execution API, so keep secrets out. Otherwise there is no shell, package installer, network browser, Android emulator, or Git tool in this harness. Do not invent tool output.
 - Keep responses concise on a phone: explain what changed, identify paths, report checks honestly, and mention remaining risks.
 - Call one tool at a time when practical. Never repeat a rejected mutation unless the user asks.`;
 

@@ -17,6 +17,7 @@ import {
   Play,
   RotateCcw,
   Save,
+  Eye,
   Search,
   X,
 } from "lucide-react";
@@ -24,6 +25,8 @@ import type { BootstrapDTO, FileDTO, ProjectDTO } from "@/lib/types";
 import { apiFetch, parseApiResponse } from "@/lib/api-client";
 import { highlightCode } from "@/lib/syntax-highlight";
 import { fuzzyFileSearch } from "@/lib/file-search";
+import { detectPreviewTemplate, type PreviewFile } from "@/lib/preview-runtime";
+import { PreviewPanel } from "./preview-panel";
 
 function languageFor(path: string) {
   const extension = path.split(".").pop()?.toLowerCase();
@@ -89,10 +92,16 @@ export function FilesView({
   const [creating, setCreating] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [checkOutput, setCheckOutput] = useState("");
+  const [previewOpen, setPreviewOpen] = useState(false);
   const gutter = useRef<HTMLPreElement>(null);
   const selected = project.files.find((file) => file.path === selectedPath) ?? project.files[0];
   const filtered = useMemo(() => fuzzyFileSearch(project.files, query, (file) => (isBinaryFile(file) ? null : file.content)), [project.files, query]);
   const dirty = selected ? draft !== selected.content : false;
+  const previewFiles = useMemo<PreviewFile[]>(
+    () => project.files.filter((file) => !isBinaryFile(file)).map((file) => ({ path: file.path, content: file.content })),
+    [project.files],
+  );
+  const previewTemplate = useMemo(() => detectPreviewTemplate(previewFiles), [previewFiles]);
 
   // Reset the draft when a different file (or a newer saved version) is
   // selected — render-phase adjustment per React docs instead of an effect.
@@ -153,7 +162,7 @@ export function FilesView({
       </aside>
       <section className="editor-panel">
         {selected ? <>
-          <header className="editor-header"><div><span className="editor-file-icon"><File size={16} /></span><span><strong>{selected.path}</strong><small>{isBinaryFile(selected) ? `${binaryLabel(selected.path)} · ${(selected.content.length * 0.75 / 1024).toFixed(1)} KB` : `${languageFor(selected.path)} · ${selected.content.split("\n").length} lines · ${selected.content.length} chars`}</small></span>{dirty && <i title="Unsaved changes" />}</div><div>{isBinaryFile(selected) ? <button className="editor-action primary" onClick={() => downloadBinaryFile(selected)}><Download size={14} /><span>Download</span></button> : <><button className="editor-action" onClick={() => check(false)} disabled={busy !== null}>{busy === "check" ? <LoaderCircle className="spin" size={14} /> : <Play size={14} />}<span>Check</span></button><button className="editor-action primary" onClick={save} disabled={!dirty || busy !== null}>{busy === "save" ? <LoaderCircle className="spin" size={14} /> : <Save size={14} />}<span>Save</span></button></>}</div></header>
+          <header className="editor-header"><div><span className="editor-file-icon"><File size={16} /></span><span><strong>{selected.path}</strong><small>{isBinaryFile(selected) ? `${binaryLabel(selected.path)} · ${(selected.content.length * 0.75 / 1024).toFixed(1)} KB` : `${languageFor(selected.path)} · ${selected.content.split("\n").length} lines · ${selected.content.length} chars`}</small></span>{dirty && <i title="Unsaved changes" />}</div><div>{isBinaryFile(selected) ? <button className="editor-action primary" onClick={() => downloadBinaryFile(selected)}><Download size={14} /><span>Download</span></button> : <>{previewTemplate && <button className="editor-action" onClick={() => setPreviewOpen((value) => !value)} aria-label="Toggle app preview"><Eye size={14} /><span>Preview</span></button>}<button className="editor-action" onClick={() => check(false)} disabled={busy !== null}>{busy === "check" ? <LoaderCircle className="spin" size={14} /> : <Play size={14} />}<span>Check</span></button><button className="editor-action primary" onClick={save} disabled={!dirty || busy !== null}>{busy === "save" ? <LoaderCircle className="spin" size={14} /> : <Save size={14} />}<span>Save</span></button></>}</div></header>
           <div className="editor-path"><span>{project.rootPath}</span><span>/</span><strong>{selected.path}</strong>{dirty && <button onClick={() => setDraft(selected.content)}><RotateCcw size={12} /> Revert</button>}</div>
           {isBinaryFile(selected) ? <div className="binary-preview">
             {binaryMime(selected.path).startsWith("image/") && <>
@@ -178,6 +187,7 @@ export function FilesView({
               }
             }} spellCheck={false} />
           </div>}
+          {previewOpen && previewTemplate && <PreviewPanel key={project.id} files={previewFiles} />}
           <footer className="editor-status"><span>{isBinaryFile(selected) ? "BINARY" : "UTF-8"}</span><span>{isBinaryFile(selected) ? "BASE64" : "SPACES: 2"}</span><span>{isBinaryFile(selected) ? binaryLabel(selected.path) : languageFor(selected.path)}</span><span className={dirty ? "dirty" : ""}>{dirty ? "UNSAVED" : "SYNCED"}</span></footer>
         </> : <div className="no-selection"><FileCode2 size={30} /><h3>No file selected</h3><p>Create a file or choose one from the project explorer.</p></div>}
         {(error || notice || checkOutput) && <div className={`editor-result ${error ? "error" : ""}`}><div>{error ? <CircleAlert size={16} /> : <Check size={16} />}<strong>{error || notice || "Deterministic check output"}</strong></div>{error && selected && <button onClick={() => { setDraft(selected.content); setError(""); }}>Reload saved version</button>}{checkOutput && <pre>{checkOutput}</pre>}<button className="result-close" onClick={() => { setError(""); setNotice(""); setCheckOutput(""); }} aria-label="Close result"><X size={14} /></button></div>}
