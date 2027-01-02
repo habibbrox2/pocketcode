@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App } from "@capacitor/app";
+import { DEFAULT_PROJECT_DESCRIPTION, DEFAULT_PROJECT_NAME, DEFAULT_PROJECT_STORAGE_KEY, isStandaloneChatMode, shouldAutoCreateDefaultProject } from "@/lib/default-project";
 import { Capacitor } from "@capacitor/core";
 import {
   Activity,
@@ -81,6 +82,12 @@ export function Workspace() {
   const [firstProjectName, setFirstProjectName] = useState("");
   const [firstProjectDescription, setFirstProjectDescription] = useState("");
   const [creatingFirstProject, setCreatingFirstProject] = useState(false);
+  const [autoCreatingProject, setAutoCreatingProject] = useState(false);
+  const autoCreateProjectAttempted = useRef(false);
+  const [defaultProjectId, setDefaultProjectId] = useState<string | null>(() => {
+    try { return typeof window === "undefined" ? null : window.localStorage.getItem(DEFAULT_PROJECT_STORAGE_KEY); } catch { return null; }
+  });
+  const [standaloneProjectOpen, setStandaloneProjectOpen] = useState(false);
   const optimisticCounter = useRef(0);
   const drawerTouchStartX = useRef<number | null>(null);
   const session = data?.activeSession ?? null;
@@ -157,6 +164,43 @@ export function Workspace() {
     });
     return () => { cancelled = true; };
   }, [load]);
+
+  // Empty project list must never block chat: auto-create a default
+  // project (once per empty episode) so the workspace opens straight into
+  // chat. If creation fails, the manual first-project screen below remains
+  // as the fallback. Logic: lib/default-project.ts.
+  useEffect(() => {
+    if (!data) return;
+    if (data.projects.length > 0) {
+      autoCreateProjectAttempted.current = false;
+      return;
+    }
+    if (!shouldAutoCreateDefaultProject(data.projects.length, autoCreateProjectAttempted.current)) return;
+    autoCreateProjectAttempted.current = true;
+    let cancelled = false;
+    setAutoCreatingProject(true);
+    void (async () => {
+      try {
+        const result = await requestJSON("/api/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: DEFAULT_PROJECT_NAME, description: DEFAULT_PROJECT_DESCRIPTION, providerId: data.providers.find((item) => item.isActive)?.id }) }) as { workspace: BootstrapDTO };
+        if (!cancelled) {
+          applyWorkspace(result.workspace);
+          // Remember this backing project: the UI renders standalone
+          // chatbot mode (no workspace, no project picker) until the user
+          // explicitly creates a real project.
+          const createdId = result.workspace.activeSession?.projectId ?? result.workspace.projects[0]?.id ?? null;
+          if (createdId) {
+            setDefaultProjectId(createdId);
+            try { window.localStorage.setItem(DEFAULT_PROJECT_STORAGE_KEY, createdId); } catch { /* storage unavailable — standalone mode lasts for this session only */ }
+          }
+        }
+      } catch {
+        // Creation failed — manual first-project screen stays as fallback.
+      } finally {
+        if (!cancelled) setAutoCreatingProject(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [data, applyWorkspace]);
 
   // One-time startup reactions (render-phase adjustments per React docs
   // instead of effects): engage the app lock once workspace data is ready,
@@ -487,8 +531,12 @@ export function Workspace() {
     <div className="workspace-empty">
       <div className="workspace-empty-card">
         <span className="brand-mark">P<span /></span>
+        {autoCreatingProject ? <>
+        <h1>Starting your chat…</h1>
+        <p><LoaderCircle className="spin" size={15} /> Preparing everything behind the scenes — no project setup needed. Just chat.</p>
+        </> : <>
         <h1>Create your first project</h1>
-        <p>PocketCode has no default project. Create one to get a workspace with starter files and a first chat session.</p>
+        <p>Automatic setup didn’t finish. Create a project to get a workspace with starter files and a first chat session.</p>
         <label className="workspace-empty-field"><span>Project name</span><input value={firstProjectName} onChange={(event) => setFirstProjectName(event.target.value)} placeholder="My coding project" maxLength={80} /></label>
         <label className="workspace-empty-field"><span>Description</span><textarea value={firstProjectDescription} onChange={(event) => setFirstProjectDescription(event.target.value)} placeholder="What should the agent understand about this workspace?" rows={3} maxLength={600} /></label>
         <Button className="full-button" disabled={!firstProjectName.trim() || creatingFirstProject} onClick={async () => {
@@ -501,6 +549,7 @@ export function Workspace() {
         }}>{creatingFirstProject ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create project</Button>
         <Button variant="outline" className="full-button" onClick={() => { setEditingProvider(data.providers.find((item) => item.isActive) ?? null); setProviderOpen(true); }}><KeyRound size={15} /> {data.providers.length ? "Edit AI provider" : "Connect AI provider"}</Button>
         <RestoreBackupAction notify={notify} />
+        </>}
         <ShineBorder duration={12} shineColor={["#ff8a61", "#ffd29d"]} />
       </div>
       <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
@@ -508,6 +557,54 @@ export function Workspace() {
     </div>
   );
   if (!data || !session || !project) return null;
+
+  // Standalone chatbot mode: no real project was ever created or selected,
+  // so render the chatbot directly instead of the workspace (no tabs, no
+  // project picker). The auto-created default project exists only as the
+  // backing store for sessions and history. Creating a real project from
+  // the header switches to the full workspace. See lib/default-project.ts.
+  if (isStandaloneChatMode(data.projects, defaultProjectId)) {
+    return (
+      <div className="standalone-chat">
+        <header className="standalone-chat-head">
+          <span className="standalone-brand"><span className="brand-mark">P<span /></span><strong>PocketCode</strong><small>Assistant</small></span>
+          <span className="standalone-head-actions">
+            <button type="button" className="standalone-new-project" onClick={() => { void newSession(); }} disabled={busy}><Plus size={15} /> New chat</button>
+            <button type="button" className="standalone-new-project" onClick={() => setStandaloneProjectOpen(true)}><Plus size={15} /> New project</button>
+          </span>
+        </header>
+        <ChatView session={session} provider={provider} project={project} preferences={data.preferences} notify={notify} onOpenScreen={(screen) => openScreen(screen)} onOpenTab={changeTab} hideContextPicker onPreference={updatePreferences} busy={busy || session.status === "running"} onSend={send} onRetry={retry} onResolve={resolve} onOpenProvider={openCurrentProvider} onSelectModel={selectModel} selection={chatSelection} onSelectionChange={updateChatSelection} projects={data.projects} onSelectContext={selectProjectContext} />
+        {standaloneProjectOpen && (
+          <div className="standalone-sheet-backdrop" onClick={() => setStandaloneProjectOpen(false)}>
+            <div className="standalone-sheet" role="dialog" aria-label="Create a project" onClick={(event) => event.stopPropagation()}>
+              <h2>Create a project</h2>
+              <p>Projects add files, coding tools, and build runtimes. Until then, this chat works entirely on its own — no project needed.</p>
+              <label className="workspace-empty-field"><span>Project name</span><input value={firstProjectName} onChange={(event) => setFirstProjectName(event.target.value)} placeholder="My coding project" maxLength={80} /></label>
+              <label className="workspace-empty-field"><span>Description</span><textarea value={firstProjectDescription} onChange={(event) => setFirstProjectDescription(event.target.value)} placeholder="What should the agent understand about this workspace?" rows={3} maxLength={600} /></label>
+              <div className="standalone-sheet-actions">
+                <Button variant="outline" onClick={() => setStandaloneProjectOpen(false)}>Cancel</Button>
+                <Button disabled={!firstProjectName.trim() || creatingFirstProject} onClick={async () => {
+                  setCreatingFirstProject(true);
+                  try {
+                    const result = await requestJSON("/api/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: firstProjectName.trim(), description: firstProjectDescription, providerId: data.providers.find((item) => item.isActive)?.id }) }) as { workspace: BootstrapDTO };
+                    try { window.localStorage.removeItem(DEFAULT_PROJECT_STORAGE_KEY); } catch { /* ignore */ }
+                    setDefaultProjectId(null);
+                    applyWorkspace(result.workspace);
+                    setFirstProjectName("");
+                    setFirstProjectDescription("");
+                    setStandaloneProjectOpen(false);
+                    notify("Project created");
+                  } catch (error) { notify(error instanceof Error ? error.message : "Could not create project", true); }
+                  finally { setCreatingFirstProject(false); }
+                }}>{creatingFirstProject ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create project</Button>
+              </div>
+            </div>
+          </div>
+        )}
+        {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.message}</div>}
+      </div>
+    );
+  }
 
   const sessionList = <div className="session-list">{data.sessions.map((item) => <div key={item.id} className={`session-item ${item.id === session.id ? "active" : ""}`}><button onClick={() => { load(item.id); setNavOpen(false); setTab("chat"); }}><span className="session-icon"><MessageSquare size={14} /></span><span><strong>{item.title}</strong><small>{item.model || "No provider"} · {new Date(item.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</small></span>{item.status !== "idle" ? <LoaderCircle className="spin" size={13} /> : item.id === session.id ? <ChevronRight size={14} /> : null}</button>{item.id === session.id && data.sessions.length > 1 && <button className="session-delete" onClick={() => removeSession(item.id)} aria-label={`Delete session: ${item.title}`}><Trash2 size={12} /></button>}</div>)}</div>;
 
