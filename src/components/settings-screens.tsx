@@ -16,6 +16,7 @@ import { deviceBackupAvailable } from "@/lib/device-backup";
 import { hasActiveRunInWorkspace } from "@/lib/device-backup-flow";
 import type { BootstrapDTO, MemoryDTO } from "@/lib/types";
 import { NativeCard, NativeEmpty, NativeRow, NativeSectionLabel, NativeSheet, ScreenHeader, type MobileScreen } from "./screen-ui";
+import { ShineBorder } from "./magicui/shine-border";
 import { DeviceBackupCard } from "./device-backup";
 import { VideoRecorder } from "./video-recorder";
 
@@ -51,7 +52,7 @@ export function MoreScreen(props: ScreenProps) {
   return <><ScreenHeader title="More" onBack={props.onBack} close />
     <div className="native-screen-scroll native-more-screen">
       <div className="native-search"><Search size={20} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search settings and screens" aria-label="Search settings and screens" /></div>
-      {!query && <NativeCard className="native-account-card"><span className="native-account-mark">P</span><div><span>POCKET HARNESS</span><h2>Your coding workspace</h2><p>{props.data.projects.length} projects · {props.data.sessions.length} sessions · {props.data.providers.length} providers</p></div></NativeCard>}
+      {!query && <NativeCard className="native-account-card"><span className="native-account-mark">P</span><div><span>POCKET HARNESS</span><h2>Your coding workspace</h2><p>{props.data.projects.length} projects · {props.data.sessions.length} sessions · {props.data.providers.length} providers</p></div><ShineBorder duration={11} shineColor={["#ff8a61", "#ffd29d"]} /></NativeCard>}
       {!query && <div className="native-quick-grid"><button onClick={() => props.onNavigate("voice")}><Mic2 size={22} /><span>Voice</span></button><button onClick={() => setRecorderOpen(true)}><Video size={22} /><span>Record</span></button><button onClick={() => props.onNavigate("memory")}><Brain size={22} /><span>Memory</span></button><button onClick={() => props.onNavigate("projects")}><Files size={22} /><span>Projects</span></button></div>}
       {!query && <NativeCard><NativeRow icon={<Globe2 size={21} />} title="Web search" description="Expose real research tools when network egress is enabled" toggle={{ checked: props.data.preferences.webSearch, onChange: (value) => props.onPreference({ webSearch: value }) }} /><NativeRow icon={<Brain size={21} />} title="Memory" description="Include visible saved memory in provider context" toggle={{ checked: props.data.preferences.memoryEnabled, onChange: (value) => props.onPreference({ memoryEnabled: value }) }} /></NativeCard>}
       <NativeCard className="native-link-list">{filtered.map((link) => { const Icon = link.icon; return <NativeRow key={link.screen} icon={<Icon size={21} />} title={link.title} description={link.description} onClick={() => props.onNavigate(link.screen)} />; })}{!filtered.length && <NativeEmpty icon={<Search size={25} />} title="No matching screen" description="Try voice, privacy, projects, connectors, or capabilities." />}</NativeCard>

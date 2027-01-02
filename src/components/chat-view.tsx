@@ -54,6 +54,7 @@ import { AuroraText } from "./magicui/aurora-text";
 import { BlurFade } from "./magicui/blur-fade";
 import { BorderBeam } from "./magicui/border-beam";
 import { GridPattern } from "./magicui/grid-pattern";
+import { SparklesText } from "./magicui/sparkles-text";
 import { formatThoughtDuration, mapToolCallStatus, toolCallArgSummary, toolCallSummary, toolRetryRunId } from "@/lib/chat-tool-display";
 import { VideoRecorder } from "./video-recorder";
 import type { ChatSelection } from "@/lib/chat-selection";
@@ -392,7 +393,7 @@ export function ChatView({
       setAttachments((current) => (current.length ? current : sentAttachments));
     };
     try {
-      const result = onSend(clean, sentAttachments, selection?.mode ?? "fast");
+      const result = onSend(clean, sentAttachments, selection?.mode ?? "direct");
       if (result && typeof (result as Promise<boolean>).then === "function") {
         void (result as Promise<boolean>).then((ok) => { if (ok === false) restore(); }).catch(restore);
       }
@@ -481,7 +482,7 @@ export function ChatView({
     onSelectionChange?.({ providerId: provider.id, model: next });
   };
 
-  const mode = selection?.mode ?? "fast";
+  const mode = selection?.mode ?? "direct";
 
   const dictate = () => {
     if (speech.listening) { speech.stop(); return; }
@@ -663,12 +664,12 @@ export function ChatView({
         </div>
         <SegmentedControl
           className="chat-mode-segmented"
-          aria-label="Chat mode: Fast, Reasoning, or Direct"
+          aria-label="Chat mode: Assistant (general chat, no tools), Fast, or Reasoning"
           size="sm"
           variant="tray"
           disabled={busy}
           value={mode}
-          options={[{ value: "fast", label: "Fast" }, { value: "reasoning", label: "Reasoning" }, { value: "direct", label: "Direct" }]}
+          options={[{ value: "direct", label: "Assistant" }, { value: "fast", label: "Fast" }, { value: "reasoning", label: "Reasoning" }]}
           onChange={(value) => onSelectionChange?.({ mode: value })}
         />
         <div className="chat-control-wrap chat-control-context">
@@ -681,8 +682,8 @@ export function ChatView({
           <GridPattern className="empty-grid-pattern" width={34} height={34} strokeDasharray="3 3" />
           <div className="empty-orbit"><Bot size={28} /><span /><span /></div>
           <span className="eyebrow">GROUNDED FROM THE FIRST CALL</span>
-          <h2>What should we<br /><AuroraText colors={["#ff7849", "#ffb020", "#ffd29d", "#ff5c39"]}>work through?</AuroraText></h2>
-          <p>The agent can inspect and change <strong>{project.name}</strong>. Every edit pauses here for your review.</p>
+          <h2>What should we<br /><SparklesText sparklesCount={7} colors={{ first: "#ff9a5c", second: "#ffd29d" }}><AuroraText colors={["#ff7849", "#ffb020", "#ffd29d", "#ff5c39"]}>work through?</AuroraText></SparklesText></h2>
+          {mode === "direct" ? <p>Ask anything — explanations, writing, ideas, everyday help. This general assistant chat has no tools; switch to <strong>Fast</strong> or <strong>Reasoning</strong> to work on <strong>{project.name}</strong> files.</p> : <p>The agent can inspect and change <strong>{project.name}</strong>. Every edit pauses here for your review.</p>}
           {!provider ? (
             <button className="connect-empty" onClick={onOpenProvider} aria-label="Connect a model to begin">
               <KeyRound size={18} />
@@ -758,11 +759,11 @@ export function ChatView({
           <input ref={photoInput} hidden type="file" accept="image/*" multiple onChange={imageSelected} /><input ref={cameraInput} hidden type="file" accept="image/*" capture="environment" onChange={imageSelected} /><input ref={textInput} hidden type="file" accept=".txt,.md,.json,.js,.jsx,.ts,.tsx,.css,.html,.xml,.kt,.kts,.py,.csv,text/*" onChange={textSelected} />
           <textarea ref={promptInput} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
-          }} placeholder={provider ? `Give ${provider.name} a grounded coding task…` : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
+          }} placeholder={provider ? mode === "direct" ? `Ask ${provider.name} anything…` : `Give ${provider.name} a grounded coding task…` : "Connect a provider to start…"} aria-label="Task prompt" disabled={!provider || busy} rows={1} maxLength={20000} />
           <div className="composer-bottom"><div className="composer-tools"><button className={attachmentMenu ? "active" : ""} onClick={() => setAttachmentMenu((value) => !value)} aria-label="Add attachment"><Paperclip size={16} /></button><button onClick={() => onOpenScreen("memory")} aria-label="Memory and agent persona"><Bot size={16} /></button><button className={speech.listening ? "active listening" : ""} onClick={dictate} aria-label={speech.listening ? "Stop dictation" : "Dictate task"}><Mic2 size={16} /></button><button className={speaking ? "active" : ""} onClick={speakLatest} aria-label={speaking ? "Stop reading response" : "Read latest response"}><AudioLines size={16} /></button><button className={liveVoice ? "active listening" : ""} onClick={liveVoice ? stopLiveVoice : startLiveVoice} aria-label={liveVoice ? "Stop live voice conversation" : "Start live voice conversation"}>{liveVoice ? <PhoneOff size={16} /> : <PhoneCall size={16} />}</button></div><span className="composer-model-label" title={activeModel || "No model selected"}>{activeModel || "No model selected"}</span>{busy ? <button className="send-button stop-button" onClick={async () => { try { await parseApiResponse(await apiFetch("/api/agent/stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: session?.id }) })); notify("Run stopped"); } catch (e) { notify(e instanceof Error ? e.message : "Could not stop", true); } }} aria-label="Stop run"><Square size={18} /></button> : <button className="send-button" onClick={submit} disabled={!draft.trim() || busy || !provider} aria-label="Send task">{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button>}</div>
           <BorderBeam size={64} duration={7} colorFrom="#ff7849" colorTo="#ffb020" borderWidth={1.5} />
         </div>
-        <p className="composer-disclaimer">Mutations always require approval. Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
+        <p className="composer-disclaimer">{mode === "direct" ? "Assistant mode is plain conversation — no tools, no file changes." : "Mutations always require approval."} Provider: {provider?.name ?? "None"} · Model: {activeModel || "None"}</p>
       </div>}
       <VideoRecorder open={recorderOpen} onClose={() => setRecorderOpen(false)} notify={notify} />
     </div>

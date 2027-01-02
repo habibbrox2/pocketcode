@@ -32,6 +32,8 @@ import type { AttachmentDTO, BootstrapDTO, FileDTO, MessageDTO, ProviderDTO } fr
 import { apiFetch, getApiBase, isEmbeddedLocalOrigin, isLoopbackApiBase, parseApiResponse, setApiBase, setApiToken } from "@/lib/api-client";
 import { readServerToken, readServerUrl, readWorkspacePreferences, writeWorkspacePreferences } from "@/lib/client-preferences";
 import { ChatView } from "./chat-view";
+import { ShineBorder } from "./magicui/shine-border";
+import { Button } from "./ui/button";
 import { FilesView } from "./files-view";
 import { nativeImpact } from "./native-runtime";
 import { ProviderModal } from "./provider-modal";
@@ -189,7 +191,7 @@ export function Workspace() {
 
   const changeTab = (next: Tab) => { if (data?.preferences.haptics) nativeImpact(); setTab(next); };
 
-  const send = async (prompt: string, attachments: AttachmentDTO[], mode: "fast" | "reasoning" | "direct" = "fast"): Promise<boolean> => {
+  const send = async (prompt: string, attachments: AttachmentDTO[], mode: "fast" | "reasoning" | "direct" = "direct"): Promise<boolean> => {
     if (!session || !provider) { setProviderOpen(true); return false; }
     setBusy(true);
     if (data?.preferences.haptics) nativeImpact("medium");
@@ -480,7 +482,7 @@ export function Workspace() {
   if (serverSetupRequired) return <ServerSetup title="Connect to your Pocket Code server" canCancel={false} onCancel={() => undefined} onConnected={serverConnected} />;
   if (serverSetupOpen) return <ServerSetup title="Change Pocket Code server" currentUrl={getApiBase()} canCancel={Boolean(data)} onCancel={() => setServerSetupOpen(false)} onConnected={serverConnected} />;
   if (initialLoading && !data) return <div className="workspace-loading"><div className="loading-brand"><span className="brand-mark">P<span /></span><strong>POCKET HARNESS</strong></div><div className="loading-line"><span /></div><p>Opening persistent workspace…</p></div>;
-  if (fatalError && !data) return <div className="workspace-fatal"><CircleAlert size={30} /><h1>Workspace unavailable</h1><p>{fatalError}</p>{getApiBase() && <small>Server: {getApiBase()}</small>}<button className="button button-primary" onClick={() => load()}><RefreshCw size={16} /> Retry connection</button><button className="button button-ghost" onClick={() => setServerSetupOpen(true)}><Settings2 size={16} /> Change server URL</button><Link href="/">Return to overview</Link></div>;
+  if (fatalError && !data) return <div className="workspace-fatal"><CircleAlert size={30} /><h1>Workspace unavailable</h1><p>{fatalError}</p>{getApiBase() && <small>Server: {getApiBase()}</small>}<Button onClick={() => load()}><RefreshCw size={16} /> Retry connection</Button><Button variant="outline" onClick={() => setServerSetupOpen(true)}><Settings2 size={16} /> Change server URL</Button><Link href="/">Return to overview</Link></div>;
   if (data && !project) return (
     <div className="workspace-empty">
       <div className="workspace-empty-card">
@@ -489,16 +491,17 @@ export function Workspace() {
         <p>PocketCode has no default project. Create one to get a workspace with starter files and a first chat session.</p>
         <label className="workspace-empty-field"><span>Project name</span><input value={firstProjectName} onChange={(event) => setFirstProjectName(event.target.value)} placeholder="My coding project" maxLength={80} /></label>
         <label className="workspace-empty-field"><span>Description</span><textarea value={firstProjectDescription} onChange={(event) => setFirstProjectDescription(event.target.value)} placeholder="What should the agent understand about this workspace?" rows={3} maxLength={600} /></label>
-        <button className="button button-primary" disabled={!firstProjectName.trim() || creatingFirstProject} onClick={async () => {
+        <Button className="full-button" disabled={!firstProjectName.trim() || creatingFirstProject} onClick={async () => {
           setCreatingFirstProject(true);
           try {
             const result = await requestJSON("/api/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: firstProjectName.trim(), description: firstProjectDescription, providerId: data.providers.find((item) => item.isActive)?.id }) }) as { workspace: BootstrapDTO };
             applyWorkspace(result.workspace); setFirstProjectName(""); setFirstProjectDescription(""); notify("Project created");
           } catch (error) { notify(error instanceof Error ? error.message : "Could not create project", true); }
           finally { setCreatingFirstProject(false); }
-        }}>{creatingFirstProject ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create project</button>
-        <button className="button button-ghost" onClick={() => { setEditingProvider(data.providers.find((item) => item.isActive) ?? null); setProviderOpen(true); }}><KeyRound size={15} /> {data.providers.length ? "Edit AI provider" : "Connect AI provider"}</button>
+        }}>{creatingFirstProject ? <LoaderCircle className="spin" size={16} /> : <Plus size={16} />} Create project</Button>
+        <Button variant="outline" className="full-button" onClick={() => { setEditingProvider(data.providers.find((item) => item.isActive) ?? null); setProviderOpen(true); }}><KeyRound size={15} /> {data.providers.length ? "Edit AI provider" : "Connect AI provider"}</Button>
         <RestoreBackupAction notify={notify} />
+        <ShineBorder duration={12} shineColor={["#ff8a61", "#ffd29d"]} />
       </div>
       <ProviderModal open={providerOpen} provider={editingProvider} onClose={closeProvider} onSaved={providerSaved} onDeleted={(workspace) => { applyWorkspace(workspace); setProviderOpen(false); setEditingProvider(null); notify("Provider deleted"); }} />
       {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.message}</div>}

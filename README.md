@@ -108,6 +108,7 @@ Pocket Harness includes a native-style screen navigation system with the followi
 - **Preferences management**: `onPreference` handles saving user settings (haptics, app lock, web search, memory, etc.)
 - **Video recording**: Integrated via `VideoRecorder` component for dictation/voice features
 - **Default Chat tab**: The runtime app always opens on the Chat tab on every launch, regardless of the previously used tab or settings.
+- **Default chat mode — Assistant**: Chat opens in the general AI assistant mode (`direct`): a plain conversation with no tools, using the general-assistant system prompt. The **Fast** and **Reasoning** coding-agent modes remain one tap away in the mode switcher, and an explicitly chosen mode is remembered across launches. The same default applies to the web API and the embedded Android server when a request omits `mode`.
 - **Context-aware suggestions**: Empty-chat suggestions adapt to the current project/session and recent device usage; the existing default suggestions are the fallback when no usable context or usage exists.
 - **Device backup and restore**: Runtime app data is preserved across uninstall/reinstall as a passphrase-encrypted snapshot in a user-selected SAF folder, with Restore, Delete backup, and Clear all data in Privacy → Device backup. See [`ANDROID.md`](ANDROID.md#device-backup-and-restore) for the full platform boundary and limits.
 
@@ -152,6 +153,19 @@ npx cap sync android
 # The same provider connections, sessions, files, and settings
 # are used across both platforms
 ```
+
+### UI component libraries (researched on GitHub, 2026)
+
+Screen polish is built from the current trending React UI ecosystem,
+installed the way each project prescribes (copy-style vendoring for
+Magic UI, npm for shadcn/ui foundations — nothing heavyweight is pulled
+in at runtime beyond `motion`):
+
+- **Magic UI** ([magicuidesign/magicui](https://github.com/magicuidesign/magicui), ~25k★, MIT) — vendored in `src/components/magicui/`: `MagicCard` cursor-glow cards, `ShineBorder`, `SparklesText`, `Marquee`, plus the earlier `AuroraText`/`BlurFade`/`BorderBeam`/`NumberTicker`/`ShimmerButton`/`GridPattern`. See that folder's README for the per-component map.
+- **shadcn/ui** ([shadcn-ui/ui](https://github.com/shadcn-ui/ui), ~132k★, MIT) — foundations installed from npm (`class-variance-authority`, `@radix-ui/react-slot`); `src/components/ui/button.tsx` follows the shadcn Button pattern with CVA variants themed to this app's CSS tokens, used for primary/ghost actions across landing, Runs, provider, server-setup, and settings screens.
+- **React Bits** ([DavidHDev/react-bits](https://github.com/DavidHDev/react-bits), ~57k★) was evaluated for its `SpotlightCard`, but its MIT + Commons Clause license forbids redistributing the components — unsuitable to vendor into this open-source repo, so the equivalent Magic UI `MagicCard` is used instead.
+- **HeroUI** (~31k★) was skipped: it would require re-theming every screen around its own design system, which conflicts with this app's shared native-screen styles in `globals.css`/`native-screens.css` (where the cross-screen polish — focus rings, press states, card elevation, icon chips — lives).
+
 
 ## 🛡️ Security
 

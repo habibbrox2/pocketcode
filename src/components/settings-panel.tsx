@@ -18,6 +18,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { ProviderDTO, SessionDTO } from "@/lib/types";
+import { Button } from "./ui/button";
 import { downloadApiFile } from "@/lib/api-client";
 
 export function SettingsPanel({
@@ -88,20 +89,20 @@ export function SettingsPanel({
       <section className="settings-section">
         <div className="settings-title"><span>MCP CONNECTORS</span></div>
         <p className="empty-state">Remote MCP servers are managed as connectors: discovered tools, OAuth, and bearer tokens all live in the Connectors screen.</p>
-        {onOpenConnectors && <button className="button button-ghost small" onClick={onOpenConnectors}><Network size={14} /> Open connectors</button>}
+        {onOpenConnectors && <Button variant="outline" size="sm" onClick={onOpenConnectors}><Network size={14} /> Open connectors</Button>}
       </section>
       <section className="settings-section session-settings">
         <div className="settings-title"><span>SESSION HARNESS</span>{sessionDirty && <i>UNSAVED</i>}</div>
         <label><span>Model step budget <small>1–30 calls</small></span><div className="step-input"><input type="range" min={1} max={30} value={maxSteps} onChange={(event) => setMaxSteps(Number(event.target.value))} /><input type="number" min={1} max={30} value={maxSteps} onChange={(event) => setMaxSteps(Number(event.target.value))} /></div></label>
         <label><span>System instructions</span><textarea value={systemPrompt} onChange={(event) => setSystemPrompt(event.target.value)} rows={7} maxLength={20000} /></label>
-        <button className="button button-ghost small full-button" disabled={!sessionDirty || busy || session.status !== "idle"} onClick={() => onUpdateSession({ maxSteps, systemPrompt })}>{busy ? <LoaderCircle className="spin" size={14} /> : <Save size={14} />} Save session controls</button>
+        <Button variant="outline" size="sm" className="full-button" disabled={!sessionDirty || busy || session.status !== "idle"} onClick={() => onUpdateSession({ maxSteps, systemPrompt })}>{busy ? <LoaderCircle className="spin" size={14} /> : <Save size={14} />} Save session controls</Button>
       </section>
       <section className="settings-section export-section">
         <div className="settings-title"><span>TAKE YOUR WORK</span></div>
         <p>Export the real transcript, tool payloads, run journal, and current project files.</p>
         <div>
-          <button className="button button-ghost small" disabled={exporting !== ""} onClick={() => exportSession("markdown")}>{exporting === "markdown" ? <LoaderCircle className="spin" size={14} /> : <ArrowDownToLine size={14} />} Markdown</button>
-          <button className="button button-ghost small" disabled={exporting !== ""} onClick={() => exportSession("json")}>{exporting === "json" ? <LoaderCircle className="spin" size={14} /> : <ArrowDownToLine size={14} />} JSON</button>
+          <Button variant="outline" size="sm" disabled={exporting !== ""} onClick={() => exportSession("markdown")}>{exporting === "markdown" ? <LoaderCircle className="spin" size={14} /> : <ArrowDownToLine size={14} />} Markdown</Button>
+          <Button variant="outline" size="sm" disabled={exporting !== ""} onClick={() => exportSession("json")}>{exporting === "json" ? <LoaderCircle className="spin" size={14} /> : <ArrowDownToLine size={14} />} JSON</Button>
         </div>
         {exportError && <p className="provider-test-error">{exportError}</p>}
       </section>

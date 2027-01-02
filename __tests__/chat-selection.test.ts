@@ -50,6 +50,23 @@ describe("chat selection", () => {
     await expect(loadChatSelection()).resolves.toEqual({ ...DEFAULT_CHAT_SELECTION });
   });
 
+  it("defaults to the general assistant (direct) chat mode", async () => {
+    expect(DEFAULT_CHAT_SELECTION.mode).toBe("direct");
+    stubBrowserStorage();
+    const loaded = await loadChatSelection();
+    expect(loaded.mode).toBe("direct");
+  });
+
+  it("preserves an explicitly chosen fast mode instead of forcing the default", async () => {
+    const store = stubBrowserStorage();
+    store.set(
+      "pocketcode:chat-selection",
+      JSON.stringify({ providerId: "prov-1", model: "gpt-test", mode: "fast" }),
+    );
+    const loaded = await loadChatSelection();
+    expect(loaded.mode).toBe("fast");
+  });
+
   it("preserves providerId, model, reasoning mode, contextId, and sessionId", async () => {
     const store = stubBrowserStorage();
     store.set(
@@ -84,7 +101,7 @@ describe("chat selection", () => {
     expect(loadedIndex).toBeGreaterThan(loadIndex);
   });
 
-  it("falls back to fast mode and drops invalid field types", async () => {
+  it("falls back to the assistant (direct) mode and drops invalid field types", async () => {
     const store = stubBrowserStorage();
     store.set(
       "pocketcode:chat-selection",
@@ -99,7 +116,7 @@ describe("chat selection", () => {
     await expect(loadChatSelection()).resolves.toEqual({
       providerId: undefined,
       model: "",
-      mode: "fast",
+      mode: "direct",
       contextId: undefined,
       sessionId: undefined,
     });
