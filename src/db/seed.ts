@@ -4,7 +4,9 @@ import { projects } from "./schema";
 
 /**
  * There is intentionally NO default/demo project. A fresh install starts with
- * zero projects and the user creates their first project from the UI.
+ * zero projects; bootstrap creates a project-less standalone chat session
+ * (sessions.projectId = null) so the user can chat immediately, and the UI
+ * renders a chatbot-only view until a real project is created.
  * Returns the oldest existing project, or null when none exists yet.
  */
 export async function ensureSeed() {

@@ -268,7 +268,7 @@ class LocalStore(context: Context) {
         // with a starter project so the app opens directly into a chat
         // session; buildBootstrap creates that first session automatically.
         // The v2 marker keeps this one-time: deleting every project later
-        // still lands on the create-project screen, by design.
+        // lands on a project-less standalone chat session, by design.
         if (list("project").isEmpty()) {
             val projectId = newId()
             val timestamp = nowIso()
@@ -396,7 +396,7 @@ class LocalStore(context: Context) {
 
     fun sessionDto(row: JsonObject, extras: JsonObject = buildJsonObject { }): JsonObject = buildJsonObject {
         put("id", row.str("id"))
-        put("projectId", row.str("projectId"))
+        if (row.strOrNull("projectId") != null) put("projectId", row.str("projectId")) else put("projectId", JsonNull)
         if (row.strOrNull("providerId") != null) put("providerId", row.strOrNull("providerId")) else put("providerId", JsonNull)
         put("title", row.str("title"))
         put("model", row.str("model"))

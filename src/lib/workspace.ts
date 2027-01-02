@@ -31,9 +31,12 @@ export async function getBootstrap(requestedSessionId?: string | null): Promise<
   const firstProject = await ensureSeed();
   const providerRows = await db.select().from(providers).orderBy(asc(providers.createdAt));
   let sessionRows = await db.select().from(sessions).orderBy(desc(sessions.updatedAt)).limit(40);
-  if (!sessionRows.length && firstProject) {
+  if (!sessionRows.length) {
+    // No sessions yet: create one in the first project — or, when there
+    // are no projects at all, a project-less standalone chat session
+    // (projectId = null) so chat works with no project setup.
     const activeProvider = providerRows.find((provider) => provider.isActive) ?? providerRows[0];
-    const created = await createSession(firstProject.id, activeProvider?.id);
+    const created = await createSession(firstProject?.id ?? null, activeProvider?.id);
     sessionRows = [created];
   }
   const projectRows = await db.select().from(projects).orderBy(asc(projects.createdAt));
