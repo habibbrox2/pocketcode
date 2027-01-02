@@ -47,7 +47,7 @@ private val MUTATING_TOOLS = setOf("write_file", "patch_file", "delete_file", "g
 
 /** Mutations gated by their own capability toggles (imageTools/pdfTools), not fileTools. */
 private val MEDIA_MUTATING_TOOL_NAMES = setOf("generate_image", "generate_video", "create_pdf")
-private val MEDIA_READ_TOOL_NAMES = setOf("analyze_image", "ocr_image", "read_pdf")
+private val MEDIA_READ_TOOL_NAMES = setOf("list_media_models", "analyze_image", "ocr_image", "read_pdf")
 
 /** Approval-gated tool-pack mutations (their own toggles: sqlTools / voiceTools). */
 private val TOOL_PACK_MUTATING_TOOL_NAMES = setOf("sql_query", "text_to_speech")
@@ -209,6 +209,13 @@ private val EXA_TOOLS: List<LocalProviderTool> = listOf(
 
 private val MEDIA_READ_TOOLS: List<LocalProviderTool> = listOf(
     LocalProviderTool(
+        "list_media_models",
+        "Verify which models the user's connected providers offer for image generation, video generation, image analysis (vision), and chat/file writing. Call this yourself before creating images or videos, or analyzing an image, when you are unsure which provider/model supports it — then pass an exact model id from the result to generate_image/generate_video/analyze_image (or omit model to auto-select). Read-only; checks each provider's live model catalog (falling back to a verified catalog).",
+        toolObjectSchema(buildJsonObject {
+            put("kind", toolProp("string"))
+        }),
+    ),
+    LocalProviderTool(
         "analyze_image",
         "Analyze an image with the configured vision model and answer a question about it, or describe it in detail. Source: a project file path or a public image URL. Provide exactly one of path/url.",
         toolObjectSchema(buildJsonObject {
@@ -227,14 +234,14 @@ private val MEDIA_READ_TOOLS: List<LocalProviderTool> = listOf(
 private val MEDIA_MUTATION_TOOLS: List<LocalProviderTool> = listOf(
     LocalProviderTool(
         "generate_image",
-        "Generate an image with the configured OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made.",
+        "Generate an image with an OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made. Unsure which provider/model supports images? Call list_media_models first; otherwise a capable model is auto-selected (e.g. gpt-image-2.5-flare, agnes-image-2.5-flash).",
         toolObjectSchema(buildJsonObject {
             put("prompt", toolProp("string")); put("path", toolProp("string")); put("model", toolProp("string")); put("size", toolProp("string"))
         }, listOf("prompt")),
     ),
     LocalProviderTool(
         "generate_video",
-        "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes; requires approval before any API call is made. The capable video model is auto-selected from your configured providers (e.g. Agnes AI agnes-video-2.5-flash) when possible.",
+        "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes; requires approval before any API call is made. Unsure which provider/model supports video? Call list_media_models first; otherwise a capable model is auto-selected (e.g. Agnes AI agnes-video-2.5-flash).",
         toolObjectSchema(buildJsonObject {
             put("prompt", toolProp("string")); put("path", toolProp("string")); put("model", toolProp("string")); put("seconds", toolProp("string")); put("aspect_ratio", toolProp("string"))
         }, listOf("prompt")),
@@ -3795,7 +3802,71 @@ class LocalAgentEngine(private val store: LocalStore) {
         return reply.text.trim().ifEmpty { "(The vision model returned no text.)" }
     }
 
+    private fun mediaHostLocal(baseUrl: String): String = try {
+        java.net.URL(baseUrl).host
+    } catch (error: Exception) {
+        baseUrl
+    }
+
+    /**
+     * list_media_models: let the agent verify, from the live catalogs of
+     * every connected provider, which models can generate images/videos,
+     * analyze images, or write files — so it can pick the right model
+     * itself (mirrors the web runListMediaModels report).
+     */
+    private fun runListMediaModelsLocal(input: JsonObject, calling: LocalProviderConnection): String {
+        val kindRaw = input.strOrNull("kind")?.trim() ?: "all"
+        val kind = if (kindRaw in setOf("image", "video", "vision", "all")) kindRaw else "all"
+        val rows = store.list("provider")
+        if (rows.isEmpty()) {
+            return "No providers are configured. Ask the user to add one in Settings — an OpenAI-compatible provider with image/video models (e.g. Agnes AI) enables media generation."
+        }
+        val lines = mutableListOf("Configured providers and the models they offer (live catalogs checked just now where reachable):")
+        for (row in rows) {
+            val conn = store.connection(row)
+            var models: List<String> = emptyList()
+            var source = "unavailable"
+            try {
+                val live = LocalProviderClient.fetchModels(conn.protocol, conn.baseUrl, conn.apiKey)
+                if (live.isNotEmpty()) {
+                    models = live
+                    source = "live"
+                }
+            } catch (error: Exception) {
+                models = emptyList()
+            }
+            if (models.isEmpty()) {
+                val catalog = knownMediaModelsLocal("image", conn.baseUrl) + knownMediaModelsLocal("video", conn.baseUrl)
+                models = (catalog + conn.model).filter { it.isNotBlank() }.distinct()
+                source = if (catalog.isNotEmpty()) "catalog" else "unavailable"
+            } else if (conn.model.isNotBlank() && conn.model !in models) {
+                models = models + conn.model
+            }
+            lines += ""
+            lines += "${conn.name} (${conn.protocol}, ${mediaHostLocal(conn.baseUrl)})" + if (conn.id == calling.id) " — session provider" else ""
+            lines += "  Chat/text for writing files: ${conn.model.ifBlank { "(none configured)" }}"
+            fun section(label: String, kindName: String, matches: (String) -> Boolean) {
+                if (kind != "all" && kind != kindName) return
+                val list = models.filter(matches)
+                    .sortedWith(compareByDescending<String> { mediaPreferenceScoreLocal(kindName, it) })
+                    .take(5)
+                lines += "  $label: ${if (list.isEmpty()) "none" else list.joinToString(", ")}"
+            }
+            section("Image generation", "image") { isImageGenerationModelLocal(it) }
+            section("Video generation", "video") { isVideoGenerationModelLocal(it) }
+            section("Vision (image analysis)", "vision") { isVisionModelLocal(it) }
+            if (source == "catalog") lines += "  (model list from the verified provider catalog; live fetch unavailable)"
+            else if (source == "unavailable") lines += "  (live model list unavailable)"
+        }
+        lines += ""
+        lines += "Tip: generate_image/generate_video/analyze_image auto-select a capable model when model is omitted — pass an exact id from this list to force one. Anthropic-protocol providers cannot generate images/videos (no such endpoint) but their Claude models can analyze images."
+        return lines.joinToString("\n")
+    }
+
     private suspend fun executeMediaReadTool(projectId: String, name: String, input: JsonObject, connection: LocalProviderConnection): String {
+        if (name == "list_media_models") {
+            return runListMediaModelsLocal(input, connection)
+        }
         if (name == "analyze_image" || name == "ocr_image") {
             val visionConnection = if (isVisionModelLocal(connection.model)) connection
                 else resolveMediaConnectionLocal("vision", connection.id, null)?.connection ?: connection
