@@ -4,7 +4,7 @@ import { DEFAULT_APP_PREFERENCES, sanitizePreferences } from "@/lib/app-preferen
 // Only pure helpers are exercised here; keep the DB module out of the unit run.
 vi.mock("@/db", () => ({ db: {} }));
 
-import { defaultMediaPath, generatedImageName, MEDIA_MUTATING_TOOL_NAMES, parseImageGenerationResponse, parseVideoTask, sniffGeneratedImageMime } from "@/lib/media-tools";
+import { defaultMediaPath, generatedImageName, MEDIA_MUTATING_TOOL_NAMES, MEDIA_READ_TOOLS, parseImageGenerationResponse, parseVideoTask, sniffGeneratedImageMime } from "@/lib/media-tools";
 import { createPdfBytes, extractPdfText } from "@/lib/pdf";
 
 describe("generated PDFs", () => {
@@ -102,5 +102,11 @@ describe("video generation paths and tasks", () => {
     expect(parseVideoTask({ status: "completed", url: "https://x/v.mp4" }).url).toBe("https://x/v.mp4");
     expect(parseVideoTask({ status: "failed", error: { message: "boom" } }).error).toBe("boom");
     expect(parseVideoTask(null).status).toBeNull();
+  });
+});
+
+describe("agent model verification tool", () => {
+  it("registers list_media_models as a read tool the agent can call itself", () => {
+    expect(MEDIA_READ_TOOLS.map((tool) => tool.name)).toContain("list_media_models");
   });
 });

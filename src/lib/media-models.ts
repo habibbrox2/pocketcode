@@ -240,3 +240,58 @@ export async function resolveMediaConnection(input: {
   }
   return null;
 }
+
+export type ProviderSummaryInput = {
+  name: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  /** Configured chat/text model (file/code writing). */
+  chatModel: string;
+  isSessionProvider: boolean;
+  /** Model ids from the live /models catalog, or the curated catalog when the live fetch failed. */
+  models: string[];
+  modelsSource: "live" | "catalog" | "unavailable";
+};
+
+function mediaHostOf(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return baseUrl;
+  }
+}
+
+/**
+ * Format the agent-facing report used by the list_media_models tool: every
+ * configured provider with its chat model and classified media-capable
+ * models, best-scored first. Pure; the executor gathers the inputs.
+ */
+export function summarizeProvidersMedia(input: { providers: ProviderSummaryInput[]; kind: MediaKind | "all" }): string {
+  const want = (kind: MediaKind) => input.kind === "all" || input.kind === kind;
+  const byScore = (kind: MediaKind) => (a: string, b: string) => preferenceScore(kind, b) - preferenceScore(kind, a);
+  const lines: string[] = [
+    "Configured providers and the models they offer (live catalogs checked just now where reachable):",
+  ];
+  for (const provider of input.providers) {
+    lines.push(`\n${provider.name} (${provider.protocol}, ${mediaHostOf(provider.baseUrl)})${provider.isSessionProvider ? " — session provider" : ""}`);
+    lines.push(`  Chat/text for writing files: ${provider.chatModel || "(none configured)"}`);
+    if (want("image")) {
+      const models = provider.models.filter(isImageGenerationModel).sort(byScore("image")).slice(0, 5);
+      lines.push(`  Image generation: ${models.length ? models.join(", ") : "none"}`);
+    }
+    if (want("video")) {
+      const models = provider.models.filter(isVideoGenerationModel).sort(byScore("video")).slice(0, 5);
+      lines.push(`  Video generation: ${models.length ? models.join(", ") : "none"}`);
+    }
+    if (want("vision")) {
+      const models = provider.models.filter(isVisionModel).sort(byScore("vision")).slice(0, 5);
+      lines.push(`  Vision (image analysis): ${models.length ? models.join(", ") : "none"}`);
+    }
+    if (provider.modelsSource === "catalog") lines.push("  (model list from the verified provider catalog; live fetch unavailable)");
+    else if (provider.modelsSource === "unavailable") lines.push("  (live model list unavailable)");
+  }
+  lines.push(
+    "\nTip: generate_image/generate_video/analyze_image auto-select a capable model when `model` is omitted — pass an exact id from this list to force one. Anthropic-protocol providers cannot generate images/videos (no such endpoint) but their Claude models can analyze images.",
+  );
+  return lines.join("\n");
+}

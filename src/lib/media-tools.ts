@@ -1,9 +1,11 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { projectFiles } from "@/db/schema";
+import { projectFiles, providers } from "@/db/schema";
+import { decryptSecret } from "./secrets";
+import { fetchProviderModels } from "./provider-models";
 import { callProvider, type ProviderConnection, type ProviderTool } from "./provider";
 import type { AttachmentDTO } from "./types";
-import { isImageGenerationModel, isVideoGenerationModel, knownModelsForProvider } from "./media-models";
+import { curatedModelsForProvider, isImageGenerationModel, isVideoGenerationModel, knownModelsForProvider, summarizeProvidersMedia, type MediaKind } from "./media-models";
 import { createPdfBytes, extractPdfText } from "./pdf";
 import { assertFetchableUrl, fetchOutbound, fetchOutboundDetailed, privateOutboundAllowed, signalWithTimeout } from "./url-security";
 
@@ -17,6 +19,18 @@ import { assertFetchableUrl, fetchOutbound, fetchOutboundDetailed, privateOutbou
  */
 
 export const MEDIA_READ_TOOLS: ProviderTool[] = [
+  {
+    name: "list_media_models",
+    description:
+      "Verify which models the user's connected providers offer for image generation, video generation, image analysis (vision), and chat/file writing. Call this yourself before creating images or videos, or analyzing an image, when you are unsure which provider/model supports it — then pass an exact model id from the result to generate_image/generate_video/analyze_image (or omit `model` to auto-select). Read-only; checks each provider's live model catalog (falling back to a verified catalog).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["image", "video", "vision", "all"], description: "Limit the report to one capability; default all" },
+      },
+      additionalProperties: false,
+    },
+  },
   {
     name: "analyze_image",
     description:
@@ -51,7 +65,7 @@ export const MEDIA_MUTATION_TOOLS: ProviderTool[] = [
   {
     name: "generate_image",
     description:
-      "Generate an image with the configured OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made. The provider must support the images API (e.g. gpt-image-1, dall-e-3); chat-only models will return an error.",
+      "Generate an image with an OpenAI-compatible provider's image model and save it into the project (default assets/generated-<slug>.png). Requires approval before any API call is made. Unsure which provider/model supports images? Call list_media_models first; otherwise a capable model is auto-selected (e.g. gpt-image-2.5-flare, agnes-image-2.5-flash).",
     inputSchema: {
       type: "object",
       properties: {
@@ -67,7 +81,7 @@ export const MEDIA_MUTATION_TOOLS: ProviderTool[] = [
   {
     name: "generate_video",
     description:
-      "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes; requires approval before any API call is made. The capable video model is auto-selected from your configured providers (e.g. Agnes AI agnes-video-2.5-flash) when possible.",
+      "Generate a short video with an OpenAI-compatible provider's video model and save it into the project (default assets/generated-<slug>.mp4). Takes up to a few minutes; requires approval before any API call is made. Unsure which provider/model supports video? Call list_media_models first; otherwise a capable model is auto-selected (e.g. Agnes AI agnes-video-2.5-flash).",
     inputSchema: {
       type: "object",
       properties: {
@@ -262,7 +276,49 @@ async function callVision(connection: ProviderConnection, prompt: string, images
   return reply.text.trim() || "(The vision model returned no text.)";
 }
 
-export type MediaToolContext = { connection: ProviderConnection; signal?: AbortSignal };
+export type MediaToolContext = { connection: ProviderConnection; signal?: AbortSignal; providerId?: string };
+
+/**
+ * list_media_models: let the agent verify, from the live catalogs of every
+ * configured provider, which models can generate images/videos, analyze
+ * images, or write files — so it can pick (or pass) the right model itself.
+ */
+async function runListMediaModels(input: Record<string, unknown>, context: MediaToolContext): Promise<string> {
+  const kindRaw = typeof input.kind === "string" ? input.kind : "all";
+  const kind = (["image", "video", "vision", "all"].includes(kindRaw) ? kindRaw : "all") as MediaKind | "all";
+  const rows = await db.select().from(providers);
+  const summaries = await Promise.all(rows.map(async (row) => {
+    const protocol = row.protocol === "anthropic" ? ("anthropic" as const) : ("openai" as const);
+    let models: string[] = [];
+    let modelsSource: "live" | "catalog" | "unavailable" = "unavailable";
+    try {
+      models = await fetchProviderModels({ protocol, baseUrl: row.baseUrl, apiKey: decryptSecret(row.apiKeyEncrypted) });
+      if (models.length) modelsSource = "live";
+    } catch {
+      models = [];
+    }
+    if (!models.length) {
+      const catalog = [...curatedModelsForProvider("image", row.baseUrl), ...curatedModelsForProvider("video", row.baseUrl)];
+      models = Array.from(new Set([...catalog, row.model].map((m) => m?.trim()).filter(Boolean) as string[]));
+      modelsSource = catalog.length ? "catalog" : "unavailable";
+    } else if (row.model && !models.includes(row.model)) {
+      models = [...models, row.model];
+    }
+    return {
+      name: row.name,
+      protocol,
+      baseUrl: row.baseUrl,
+      chatModel: row.model,
+      isSessionProvider: row.id === context.providerId,
+      models,
+      modelsSource,
+    };
+  }));
+  if (!summaries.length) {
+    return "No providers are configured. Ask the user to add one in Settings — an OpenAI-compatible provider with image/video models (e.g. Agnes AI) enables media generation.";
+  }
+  return summarizeProvidersMedia({ providers: summaries, kind });
+}
 
 export async function executeMediaReadTool(
   projectId: string,
@@ -270,6 +326,9 @@ export async function executeMediaReadTool(
   input: Record<string, unknown>,
   context: MediaToolContext,
 ): Promise<string> {
+  if (name === "list_media_models") {
+    return runListMediaModels(input, context);
+  }
   if (name === "analyze_image" || name === "ocr_image") {
     const image = await resolveImageSource(projectId, input, context.signal);
     if (name === "ocr_image") {

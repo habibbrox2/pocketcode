@@ -7,6 +7,7 @@ import {
   knownModelsForProvider,
   pickMediaModel,
   resolveMediaConnection,
+  summarizeProvidersMedia,
   type MediaProviderCandidate,
 } from "@/lib/media-models";
 
@@ -158,5 +159,47 @@ describe("resolveMediaConnection", () => {
       fetchModels: async () => ["deepseek-chat"],
     });
     expect(resolved).toBeNull();
+  });
+});
+
+describe("summarizeProvidersMedia (agent verification report)", () => {
+  const report = summarizeProvidersMedia({
+    kind: "all",
+    providers: [
+      {
+        name: "Anthropic", protocol: "anthropic", baseUrl: "https://api.anthropic.com",
+        chatModel: "claude-sonnet-4-5", isSessionProvider: true,
+        models: ["claude-sonnet-4-5", "claude-opus-4-5"], modelsSource: "live",
+      },
+      {
+        name: "Agnes AI", protocol: "openai", baseUrl: "https://apihub.agnes-ai.com/v1",
+        chatModel: "agnes-2.0-flash", isSessionProvider: false,
+        models: ["agnes-2.0-flash", "agnes-image-2.0-flash", "agnes-image-2.5-flash", "agnes-video-2.5-flash"],
+        modelsSource: "live",
+      },
+    ],
+  });
+
+  it("marks the session provider and classifies models per capability", () => {
+    expect(report).toContain("Anthropic (anthropic, api.anthropic.com) — session provider");
+    expect(report).toContain("Chat/text for writing files: claude-sonnet-4-5");
+    expect(report).toContain("Vision (image analysis): claude-sonnet-4-5, claude-opus-4-5");
+    expect(report).toContain("Image generation: none");
+    expect(report).toContain("Agnes AI (openai, apihub.agnes-ai.com)");
+    expect(report).toContain("Image generation: agnes-image-2.5-flash, agnes-image-2.0-flash");
+    expect(report).toContain("Video generation: agnes-video-2.5-flash");
+  });
+
+  it("filters sections by kind and notes when the live catalog was unavailable", () => {
+    const videoOnly = summarizeProvidersMedia({
+      kind: "video",
+      providers: [{
+        name: "Custom", protocol: "openai", baseUrl: "https://api.example.com/v1",
+        chatModel: "some-chat", isSessionProvider: false, models: [], modelsSource: "unavailable",
+      }],
+    });
+    expect(videoOnly).toContain("Video generation: none");
+    expect(videoOnly).not.toContain("Image generation:");
+    expect(videoOnly).toContain("(live model list unavailable)");
   });
 });

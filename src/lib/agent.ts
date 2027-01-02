@@ -503,7 +503,7 @@ async function driveRunLoop(runId: string, signal: AbortSignal): Promise<{ runId
                 : DATA_TOOL_NAMES.has(call.name)
                   ? await executeDataReadTool(session.projectId ?? "", call.name, call.input)
                   : MEDIA_READ_TOOL_NAMES.has(call.name)
-                    ? await executeMediaReadTool(session.projectId ?? "", call.name, call.input, {
+                    ? await executeMediaReadTool(session.projectId ?? "", call.name, call.input, { providerId: provider.id,
                         connection: call.name === "analyze_image" || call.name === "ocr_image"
                           ? await visionConnection(connection, provider, signal)
                           : connection,
